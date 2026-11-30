@@ -212,6 +212,15 @@ minutes of slack because a sweep always measures the age a few seconds short.
 The notifications *read* is deliberately not gated: the digest's notable-likes
 section needs those rows at 15 minutes.
 
+## `digest.gather()` reports a false problem outside the app process
+
+`gather()` asks `authenticator.status()`, and the authenticator is per-process:
+only the app logs in. So a digest built by hand (`docker exec -i sonde-app-1
+python -` and calling `gather()`) always says *"Bluesky app password is set but
+not authenticating"*, while the scheduled one does not. Call
+`await authenticator.token()` first, or expect that line and ignore it. Found
+2026-11-30 sending the first designed digest.
+
 ## A route test must stub `registry.spawn`
 
 A POST to `/settings/sync/{kind}` or `/settings/batch/{key}` starts a real
