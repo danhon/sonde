@@ -143,33 +143,46 @@ def _bio(row: dict) -> str:
             f'padding-top:2px;">“{escape(clipped)}”</div>')
 
 
-def _person(row: dict, images: dict[str, bytes], *, fact: str) -> str:
-    """One person: picture, name, what they did and why it mattered."""
+def person_row(row: dict, images: dict[str, bytes], *, fact: str,
+               compact: bool = False) -> str:
+    """One person: picture, name, what they did and why it mattered.
+
+    `compact` is the digest's row: no bio line, and the name itself is the
+    link, because a digest can list seventy-five people and still has to fit
+    under Gmail's clip. The fuller row is the alert's: fewer people, more room.
+    """
     handle = row.get("handle") or row.get("did", "")
     name = row.get("display_name") or f"@{handle}"
+    href = f"https://{settings.service_host}/followers/{row.get('did', '')}"
+    if compact:
+        name_html = (f'<a href="{escape(href, quote=True)}" '
+                     f'style="color:{INK};text-decoration:none;">{escape(name)}</a>'
+                     if row.get("did") else escape(name))
+        tail = ""
+    else:
+        name_html = escape(name)
+        tail = (f'<div style="font:11px/1.6 {SANS};color:{FAINT};padding-top:3px;">'
+                + " · ".join(part for part in (
+                    _link(f"https://bsky.app/profile/{handle}", "Bluesky", color=MUTED)
+                    if handle else "",
+                    _link(href, "sonde", color=MUTED) if row.get("did") else "",
+                ) if part) + "</div>")
     name_extra = (f' <span style="font-weight:400;color:{MUTED};">@{escape(handle)}</span>'
                   if row.get("display_name") else "")
-    links = " · ".join(
-        part for part in (
-            _link(f"https://bsky.app/profile/{handle}", "Bluesky", color=MUTED)
-            if handle else "",
-            _link(f"https://{settings.service_host}/followers/{row.get('did', '')}",
-                  "sonde", color=MUTED) if row.get("did") else "",
-        ) if part
-    )
+    check = _check() if row.get("verified_status") == "valid" else ""
+    bio = "" if compact else _bio(row)
     return f"""
     <tr>
       <td width="{AVATAR + 12}" valign="top" style="padding:10px 0 10px 14px;">{_avatar(row, images)}</td>
       <td valign="top" style="padding:10px 14px 10px 0;word-break:break-word;overflow-wrap:anywhere;">
-        <div style="font:600 14px/1.35 {SANS};color:{INK};">{escape(name)}{name_extra}{_check() if row.get("verified_status") == "valid" else ""}</div>
+        <div style="font:600 14px/1.35 {SANS};color:{INK};">{name_html}{name_extra}{check}</div>
         <div style="font:12px/1.45 {SANS};color:{MUTED};padding-top:2px;">{escape(fact)}</div>
-        {_bio(row)}
-        <div style="font:11px/1.6 {SANS};color:{FAINT};padding-top:3px;">{links}</div>
+        {bio}{tail}
       </td>
     </tr>"""
 
 
-def _heading(text: str) -> str:
+def kicker(text: str) -> str:
     return (f'<div style="font:600 13px/1.3 {MONO};letter-spacing:0.06em;'
             f'text-transform:uppercase;color:{INK};padding:0 0 4px;">'
             f"{escape(text)}</div>")
@@ -197,7 +210,7 @@ def _note(text: str) -> str:
             f'padding:10px 14px 0;">{escape(text)}</div>')
 
 
-def _page(title: str) -> str:
+def page(title: str) -> str:
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -210,7 +223,7 @@ def _page(title: str) -> str:
          style="max-width:600px;background:{PAGE};">"""
 
 
-def _close(href: str) -> str:
+def close(href: str) -> str:
     """Footer link, then shut the two wrapper tables and the page."""
     return (f'<tr><td align="center" style="padding:6px 0 18px;">'
             f'<div style="font:11px/1.6 {SANS};color:{FAINT};">'
@@ -230,7 +243,7 @@ def render_arrivals(
         if len(rows) == 1
         else f"{len(rows)} notable accounts just followed you."
     )
-    out = [_page(subject_line), f'<tr><td style="padding:0 2px 10px;">']
+    out = [page(subject_line), f'<tr><td style="padding:0 2px 10px;">']
     out.append(f'<div style="font:600 18px/1.3 {SANS};color:{INK};">'
                f"{escape(subject_line)}</div></td></tr>")
 
@@ -242,7 +255,7 @@ def render_arrivals(
         fact = " · ".join(why) or "notable"
         if row.get("event") == "returned":
             fact += " · returned, they had followed before"
-        out.append(_person(row, images, fact=fact))
+        out.append(person_row(row, images, fact=fact))
     if len(rows) > limit:
         out.append('<tr><td colspan="2" style="padding:10px 14px 14px;'
                    f'font:12px/1.5 {SANS};color:{MUTED};">'
@@ -253,27 +266,54 @@ def render_arrivals(
         "Bluesky's, not a judgement about the person."
     ))
     out.append("</table></td></tr>")
-    out.append(_close(arrival_alerts._footer_link(rows)))
+    out.append(close(arrival_alerts._footer_link(rows)))
     return "\n".join(out)
 
 
-def render_interactions(
-    rows: Sequence[dict], previews: dict[str, str | None], images: dict[str, bytes]
-) -> str:
-    """Notable likes and reposts, one card per post of yours."""
+def headline(title: str, sub: str | None = None) -> str:
+    """The one big line at the top of an email, with an optional quiet sub."""
+    sub_html = (f'<div style="font:12px/1.5 {SANS};color:{MUTED};'
+                f'padding-top:3px;">{escape(sub)}</div>') if sub else ""
+    return (f'<tr><td style="padding:0 2px 12px;">'
+            f'<div style="font:600 19px/1.3 {SANS};color:{INK};">{escape(title)}</div>'
+            f"{sub_html}</td></tr>")
+
+
+def callout(title: str, lines: Sequence[str]) -> list[str]:
+    """Something is wrong: first in the email, and impossible to miss."""
+    items = "".join(
+        f'<div style="font:13px/1.5 {SANS};color:{INK};padding:0 0 6px;">'
+        f"{escape(line)}</div>" for line in lines
+    )
+    return [f'<tr><td><table role="presentation" width="100%" cellpadding="0" '
+            f'cellspacing="0" border="0" style="background:#fef2f2;border:1px solid '
+            f'#fecaca;border-radius:8px;margin:0 0 14px;"><tr><td style="padding:12px 14px;">'
+            f'<div style="font:600 11px/1.3 {MONO};letter-spacing:0.06em;'
+            f'color:#b91c1c;padding:0 0 6px;">{escape(title)}</div>'
+            f"{items}</td></tr></table></td></tr>"]
+
+
+def cards(
+    rows: Sequence[dict],
+    previews: dict[str, str | None],
+    images: dict[str, bytes],
+    *,
+    compact: bool = False,
+    time: bool = True,
+) -> list[str]:
+    """One card per post of yours, and the people who touched it underneath.
+
+    The digest reuses this with `compact` (a shorter row) and `time=False`: a
+    day of likes does not need the minute on each line.
+    """
     from sonde.notify import interaction_alerts
     from sonde.notify.alerts import why_notable
-
-    headline = (interaction_alerts.subject(rows)
-                .removeprefix("sonde: ").capitalize() + " on your posts.")
-    out = [_page(headline), '<tr><td style="padding:0 2px 10px;">']
-    out.append(f'<div style="font:600 18px/1.3 {SANS};color:{INK};">'
-               f"{escape(headline)}</div></td></tr>")
 
     by_post: dict[str, list[dict]] = {}
     for row in rows:
         by_post.setdefault(row.get("subject") or "", []).append(row)
 
+    out: list[str] = []
     for uri, events in by_post.items():
         first = (previews.get(uri) or "").strip().splitlines()
         title = (f"“{escape(first[0][:160])}”" if first
@@ -282,15 +322,29 @@ def render_interactions(
         for row in events:
             verb = "liked" if row.get("kind") == "like" else "reposted"
             why = ", ".join(why_notable(row)) or "notable"
-            fact = f"{why} · {verb} · {interaction_alerts._when(row['occurred_at'])}"
-            out.append(_person(row, images, fact=fact))
+            fact = f"{why} · {verb}"
+            if time:
+                fact += f" · {interaction_alerts._when(row['occurred_at'])}"
+            out.append(person_row(row, images, fact=fact, compact=compact))
         out.append("</table></td></tr>")
+    return out
 
+
+def render_interactions(
+    rows: Sequence[dict], previews: dict[str, str | None], images: dict[str, bytes]
+) -> str:
+    """Notable likes and reposts, one card per post of yours."""
+    from sonde.notify import interaction_alerts
+
+    line = (interaction_alerts.subject(rows)
+            .removeprefix("sonde: ").capitalize() + " on your posts.")
+    out = [page(line), headline(line)]
+    out += cards(rows, previews, images)
     out.append(_note(
         "Notable means verified, a trusted verifier, or more than "
         f"{settings.large_account_followers:,} followers."
     ))
-    out.append(_close(f"https://{settings.service_host}/"))
+    out.append(close(f"https://{settings.service_host}/"))
     return "\n".join(out)
 
 

@@ -23,6 +23,8 @@ from html import escape
 
 from sonde.config import settings
 from sonde.db import store
+from sonde.notify import email_html as h
+from sonde.notify.avatars import avatars
 from sonde.notify.interaction_alerts import describe as describe_interaction
 from sonde.notify.interaction_alerts import post_link
 from sonde.notify.interaction_alerts import subject as interaction_counts
@@ -285,74 +287,104 @@ def render_text(digest: Digest, limit: int = 25) -> str:
     return "\n".join(out)
 
 
-def render_html(digest: Digest, limit: int = 25) -> str:
-    counts = digest.counts
-    out: list[str] = []
+def _digest_fact(person: dict) -> str:
+    """The one line under a name: how big, how relevant, and why verified."""
+    bits = []
+    followers = person.get("followers_count")
+    if followers is not None:
+        bits.append(f"{followers:,} followers")
+    score = person.get("influence_score")
+    if score is not None:
+        bits.append(f"score {score:.0f}")
+    if person.get("trusted_verifier_status") == "valid":
+        bits.append("a trusted verifier")
+    return " · ".join(bits) or "followed you"
 
-    if digest.problems:
-        out.append("<p><strong>NEEDS ATTENTION</strong></p><ul>")
-        out += [f"<li>{escape(p)}</li>" for p in digest.problems]
-        out.append("</ul>")
 
+def _section(title: str, people: list[dict], images: dict[str, bytes],
+             limit: int) -> list[str]:
+    if not people:
+        return []
+    out = [f'<tr><td style="padding:6px 2px 8px;">{h.kicker(f"{title} ({len(people)})")}</td></tr>']
+    out.append(f'<tr><td><table role="presentation" width="100%" cellpadding="0" '
+               f'cellspacing="0" border="0" style="background:{h.CARD};border:1px solid '
+               f'{h.RULE};border-radius:8px;margin:0 0 14px;">')
+    for person in people[:limit]:
+        out.append(h.person_row(person, images, fact=_digest_fact(person), compact=True))
+    if len(people) > limit:
+        out.append(f'<tr><td colspan="2" style="padding:10px 14px 14px;'
+                   f'font:12px/1.5 {h.SANS};color:{h.MUTED};">'
+                   f"… and {len(people) - limit} more</td></tr>")
+    out.append("</table></td></tr>")
+    return out
+
+
+def _totals(counts: dict) -> str:
     reported = counts.get("reported")
-    tracked = counts.get("tracked", 0)
-    out.append(
-        f"<p>{tracked:,} followers tracked"
-        + (f" ({reported:,} reported by Bluesky — the gap is permanent)" if reported else "")
-        + "<br>"
-        f"{counts.get('verified', 0):,} verified · "
-        f"{counts.get('mutuals', 0):,} mutuals · "
-        f"{counts.get('ignored', 0):,} hidden"
-        + (f"<br>Last successful sweep {digest.last_sync_hours:.1f}h ago."
-           if digest.last_sync_hours is not None else "")
-        + "</p>"
-    )
+    gap = (f'<div style="font:11px/1.5 {h.SANS};color:{h.FAINT};padding-top:4px;">'
+           f"{reported:,} reported by Bluesky — the gap is permanent</div>"
+           if reported else "")
+    return (f'<tr><td style="padding:0 0 14px;">'
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+            f'border="0" style="background:{h.CARD};border:1px solid {h.RULE};'
+            f'border-radius:8px;"><tr><td style="padding:12px 14px;">'
+            f'<div style="font:13px/1.6 {h.SANS};color:{h.INK};">'
+            f"{counts.get('verified', 0):,} verified · "
+            f"{counts.get('mutuals', 0):,} mutuals · "
+            f"{counts.get('ignored', 0):,} hidden</div>{gap}"
+            f"</td></tr></table></td></tr>")
 
-    def section(title: str, rows: list[dict]) -> None:
-        if not rows:
-            return
-        out.append(f"<p><strong>{escape(title)} ({len(rows)})</strong></p><ul>")
-        for person in rows[:limit]:
-            out.append(f"<li>{_line_html(person)}</li>")
-        if len(rows) > limit:
-            out.append(f"<li>… and {len(rows) - limit} more</li>")
-        out.append("</ul>")
 
-    section("NEW FOLLOWERS", digest.arrivals)
-    section("RETURNED", digest.returns)
+def render_html(digest: Digest, limit: int = 25,
+                images: dict[str, bytes] | None = None) -> str:
+    """The digest as designed HTML: the alert family, at a day's scale.
 
-    if digest.renames:
-        out.append(f"<p><strong>CHANGED HANDLE ({len(digest.renames)})</strong></p><ul>")
-        for person in digest.renames[:limit]:
-            out.append(f"<li>{escape(person.get('detail') or '') or _line_html(person)}</li>")
-        out.append("</ul>")
+    Compact rows rather than the alert's fuller ones: this email can list
+    seventy-five people and still has to fit under Gmail's 102 KB clip.
+    """
+    images = images or {}
+    counts = digest.counts
+
+    when = (f"last successful sweep {digest.last_sync_hours:.1f}h ago"
+            if digest.last_sync_hours is not None
+            else "no successful sweep yet")
+    out = [h.page("sonde: the last 24 hours")]
+    out.append(h.headline(
+        "The last 24 hours",
+        f"{counts.get('tracked', 0):,} followers tracked · {when}",
+    ))
+    if digest.problems:
+        out += h.callout("NEEDS ATTENTION", digest.problems)
+    out.append(_totals(counts))
+
+    out += _section("NEW FOLLOWERS", digest.arrivals, images, limit)
+    out += _section("RETURNED", digest.returns, images, limit)
+    out += _section("CHANGED HANDLE", digest.renames, images, limit)
 
     if digest.notable_interactions:
-        out.append(f"<p><strong>{NOTABLE_TITLE} "
-                   f"({len(digest.notable_interactions)})</strong></p><ul>")
-        for uri, events in _by_post(digest.notable_interactions).items():
-            first = _first_line(digest, uri)
-            link = escape(post_link(uri))
-            label = escape(f"“{first}”" if first else "A post of yours")
-            out.append(f'<li><a href="{link}">{label}</a><ul>')
-            out += [f"<li>{escape(describe_interaction(r)[0].strip())}</li>" for r in events]
-            out.append("</ul></li>")
-        out.append("</ul>")
+        out.append(f'<tr><td style="padding:6px 2px 8px;">'
+                   f'{h.kicker(f"{NOTABLE_TITLE} ({len(digest.notable_interactions)})")}'
+                   f"</td></tr>")
+        out += h.cards(digest.notable_interactions, digest.previews, images,
+                       compact=True, time=False)
 
     if not digest.has_follower_news:
-        out.append("<p>No follower changes in the last 24 hours.</p>")
+        out.append(f'<tr><td style="padding:0 2px 10px;font:13px/1.6 {h.SANS};'
+                   f'color:{h.MUTED};">No follower changes in the last 24 hours.</td></tr>')
 
-    out.append(f'<p><a href="https://{settings.service_host}/">https://{settings.service_host}/</a></p>')
+    out.append(h.close(f"https://{settings.service_host}/"))
     return "\n".join(out)
 
 
-def build_message(digest: Digest) -> EmailMessage:
+def build_message(digest: Digest,
+                  images: dict[str, bytes] | None = None) -> EmailMessage:
     message = EmailMessage()
     message["Subject"] = digest.subject
     message["From"] = settings.smtp_username
     message["To"] = settings.notify_to
+    # The plain part first and unchanged; the HTML is the alternative.
     message.set_content(render_text(digest))
-    message.add_alternative(render_html(digest), subtype="html")
+    h.attach(message, render_html(digest, images=images), images or {})
     return message
 
 
@@ -363,8 +395,14 @@ async def send(digest: Digest) -> bool:
     if not settings.smtp_configured:
         log.info("digest not sent — SMTP is not configured")
         return False
+    try:
+        images = await avatars(digest.arrivals + digest.returns
+                               + digest.notable_interactions)
+    except Exception:  # noqa: BLE001 - a picture is never worth the email
+        log.exception("avatar fetch failed; sending the digest with initials")
+        images = {}
     await aiosmtplib.send(
-        build_message(digest),
+        build_message(digest, images),
         hostname=settings.smtp_host,
         port=settings.smtp_port,
         username=settings.smtp_username,

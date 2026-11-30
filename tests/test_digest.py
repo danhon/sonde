@@ -222,7 +222,7 @@ async def test_arrival_names_link_to_their_sonde_entry(monkeypatch):
     await store.commit()
 
     html = dg.render_html(await dg.gather())
-    assert '<a href="https://sonde.example.com/followers/did:plc:a">' in html
+    assert 'href="https://sonde.example.com/followers/did:plc:a"' in html
 
 
 # ---------------------------------------------------------- sending

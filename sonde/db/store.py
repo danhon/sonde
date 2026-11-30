@@ -4011,7 +4011,7 @@ async def events_since(since_iso: str) -> list[dict]:
     db = await _db()
     async with db.execute(
         """SELECT e.did, e.event, e.reason, e.detail, e.detected_at,
-                  a.handle, a.display_name, a.followers_count,
+                  a.handle, a.display_name, a.avatar_url, a.followers_count,
                   a.influence_score, a.verified_status
              FROM follow_events e LEFT JOIN actors a USING (did)
             WHERE e.detected_at >= ?
@@ -4463,8 +4463,8 @@ async def notable_interactions_since(since_iso: str) -> list[dict]:
     kinds = ",".join("?" for _ in NOTABLE_INTERACTION_KINDS)
     async with db.execute(
         f"""SELECT i.id AS interaction_id, i.did, i.kind, i.subject,
-                   i.occurred_at, a.handle, a.display_name, a.followers_count,
-                   a.verified_status, a.trusted_verifier_status
+                   i.occurred_at, a.handle, a.display_name, a.avatar_url,
+                   a.followers_count, a.verified_status, a.trusted_verifier_status
               FROM interactions i
               JOIN actors a ON a.did = i.did
          LEFT JOIN follower_state fs ON fs.did = i.did

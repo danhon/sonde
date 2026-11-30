@@ -25,6 +25,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+from sonde.notify import digest as digest_module
 from sonde.notify import email_html
 
 PEOPLE = [
@@ -85,6 +86,34 @@ def _arrivals() -> list[dict]:
     return [_person(i) for i in range(3)]
 
 
+def _digest() -> "digest_module.Digest":
+    """A made-up day: some arrivals, a return, a rename, and two posts liked.
+
+    One problem line is included on purpose — the red block at the top is a
+    design element nobody sees on a good day.
+    """
+    arrivals = [_person(i) for i in range(3)]
+    returns = [_person(3)]
+    renames = [{**_person(1), "detail": "@old.example.com → @bo.example.com"}]
+    likes = [
+        _person(0, kind="like", subject=POSTS[0], occurred_at=WHEN),
+        _person(2, kind="repost", subject=POSTS[0], occurred_at=WHEN),
+        _person(1, kind="like", subject=POSTS[1], occurred_at=WHEN),
+    ]
+    return digest_module.Digest(
+        arrivals=arrivals,
+        returns=returns,
+        renames=renames,
+        notable_interactions=likes,
+        previews=PREVIEWS,
+        counts={"tracked": 12_345, "reported": 14_000, "verified": 812,
+                "mutuals": 431, "ignored": 27},
+        problems=["The last full run failed: a made-up problem, to show the block"],
+        last_sync_hours=1.4,
+        since="2026-11-26T22:00:00+00:00",
+    )
+
+
 def _interactions() -> list[dict]:
     return [
         _person(0, kind="like", subject=POSTS[0], occurred_at=WHEN),
@@ -129,8 +158,10 @@ def main(argv: list[str] | None = None) -> int:
     images = _images(len(PEOPLE))
     arrivals = email_html.render_arrivals(_arrivals(), images)
     interactions = email_html.render_interactions(_interactions(), PREVIEWS, images)
+    digest = digest_module.render_html(_digest(), images=images)
 
-    for name, html in (("arrivals.html", arrivals), ("interactions.html", interactions)):
+    for name, html in (("arrivals.html", arrivals), ("interactions.html", interactions),
+                       ("digest.html", digest)):
         _write(out / name, _inline(html, images))
         print(out / name)
 
