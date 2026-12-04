@@ -317,6 +317,7 @@ CREATE TABLE IF NOT EXISTS interactions (
     uri        TEXT,               -- the interacting record
     subject    TEXT,               -- the post it concerns
     thread     TEXT,               -- root of the thread, for conversation detection
+    reply_parent TEXT,             -- immediate parent, when captured from an inbound reply record
     occurred_at TEXT NOT NULL,
     UNIQUE (did, direction, kind, uri)
 );

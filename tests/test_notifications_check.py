@@ -116,6 +116,20 @@ async def test_a_like_and_a_repost_are_stored():
     assert kinds == ["like", "repost"]
 
 
+async def test_a_reply_preserves_its_immediate_parent_independent_of_the_notification_subject():
+    fan = actor("did:plc:fan")
+    parent = "at://did:plc:somebody/app.bsky.feed.post/2"
+    nested = note(fan, "reply", at(10), 1)
+    nested["record"] = {"reply": {"root": {"uri": POST}, "parent": {"uri": parent}}}
+    bsky = FakeBluesky([[nested]])
+
+    await notifications.check_notifications(bsky.client)
+
+    interaction, = await store.interactions_for(fan["did"])
+    assert interaction["subject"] == interaction["thread"] == POST
+    assert interaction["reply_parent"] == parent
+
+
 async def test_the_next_check_reads_back_only_to_where_the_last_one_stopped():
     fan = actor("did:plc:fan")
     older = [note(fan, "like", at(9), 1)]

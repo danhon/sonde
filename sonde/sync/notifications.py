@@ -104,6 +104,22 @@ async def _notable_subjects() -> list[str]:
     return list(dict.fromkeys(r["subject"] for r in rows if r.get("subject")))
 
 
+async def fetch_preview_batch(client: BlueskyClient, uris: list[str]) -> dict[str, str | None]:
+    """A successful omission is cacheable. A malformed response is retryable."""
+    data = await client.xrpc("app.bsky.feed.getPosts", {"uris": uris})
+    posts = data.get("posts") if isinstance(data, dict) else None
+    if not isinstance(posts, list):
+        raise ValueError("Bluesky returned an invalid posts response")
+    found = {}
+    for post in posts:
+        record = post.get("record") if isinstance(post, dict) else None
+        if not isinstance(record, dict) or not isinstance(post.get("uri"), str):
+            raise ValueError("Bluesky returned an invalid post")
+        text = record.get("text")
+        found[post["uri"]] = text if isinstance(text, str) else None
+    return {uri: found.get(uri) for uri in uris}
+
+
 async def fetch_previews(client: BlueskyClient, uris: list[str]) -> dict[str, str | None]:
     """Each post's text, from the cache or getPosts. Best effort: a failed
     lookup costs the first line, never the email or the check.
@@ -116,11 +132,8 @@ async def fetch_previews(client: BlueskyClient, uris: list[str]) -> dict[str, st
     try:
         for i in range(0, len(missing), POSTS_BATCH):
             batch = missing[i:i + POSTS_BATCH]
-            data = await client.xrpc("app.bsky.feed.getPosts", {"uris": batch})
-            found = {post.get("uri"): (post.get("record") or {}).get("text")
-                     for post in data.get("posts") or []}
-            fetched.update({uri: found.get(uri) for uri in batch})
+            fetched.update(await fetch_preview_batch(client, batch))
     except Exception as exc:  # noqa: BLE001
         log.warning("getPosts failed; going on without post text: %s", exc)
-    await store.save_post_previews(fetched)
+    await store.save_post_previews(fetched, only_missing=True)
     return {**cached, **fetched}

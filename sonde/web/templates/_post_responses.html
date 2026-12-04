@@ -1,0 +1,50 @@
+{% from "_sort.html" import qs with context %}
+
+{% macro select(name, label, value, options) %}
+<label class="flex min-w-0 flex-col gap-1.5 text-sm font-medium text-slate-700">
+  {{ label }}
+  <select name="{{ name }}" class="min-h-[44px] max-w-full rounded border border-slate-300 bg-white px-2.5 text-sm text-slate-900">
+    {% for key, text in options.items() %}
+    <option value="{{ key }}"{% if key == value %} selected{% endif %}>{{ text }}</option>
+    {% endfor %}
+  </select>
+</label>
+{% endmacro %}
+
+{% macro submit(label) %}
+<button type="submit" class="min-h-[44px] rounded bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-red-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-800">{{ label }}</button>
+{% endmacro %}
+
+{% macro count(number) %}{{ "{:,}".format(number) }}{% endmacro %}
+
+{% macro counts(row, columns) %}
+<dl class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
+  {% for field, label in columns %}
+  <div class="flex items-baseline gap-1.5">
+    <dt>{{ label }}</dt>
+    <dd class="font-mono font-semibold tabular-nums text-slate-900">{{ count(row[field]) }}</dd>
+  </div>
+  {% endfor %}
+</dl>
+{% endmacro %}
+
+{% macro pagination(selection, page, has_next, label) %}
+{% if page > 1 or has_next %}
+<nav aria-label="{{ label }}" class="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-slate-200 pt-2 text-sm">
+  {% if page > 2 %}<a href="{{ qs(selection) }}" class="inline-flex min-h-[44px] items-center font-semibold text-red-800 hover:underline">First page</a>{% endif %}
+  {% if page > 1 %}<a href="{{ qs(selection, {'page': page - 1}) }}" rel="prev" class="inline-flex min-h-[44px] items-center font-semibold text-red-800 hover:underline">← Previous</a>{% endif %}
+  <span class="font-mono text-xs text-slate-600">Page {{ page }}</span>
+  {% if has_next %}<a href="{{ qs(selection, {'page': page + 1}) }}" rel="next" class="ml-auto inline-flex min-h-[44px] items-center font-semibold text-red-800 hover:underline">Next →</a>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}
+
+{% macro load_text(action, label) %}
+<form method="post" action="{{ action }}">
+  <button type="submit" class="min-h-[44px] rounded border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 hover:border-red-800 hover:text-red-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-800">{{ label }}</button>
+</form>
+{% endmacro %}
+
+{% macro preview_status(item) %}
+{% if not item.preview_cached %}Post text hasn’t been loaded.{% elif item.preview is none %}Bluesky didn’t return post text.{% else %}This post has no text.{% endif %}
+{% endmacro %}

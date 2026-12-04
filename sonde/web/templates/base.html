@@ -32,25 +32,24 @@
       The split is at xl:, not sm:, because measurement says the row genuinely
       needs 1,280px — below that it overflowed its own container by 121–505px,
       which it did before M19 as well. The disclosure covers that band instead.
-      At >=1280 this markup is byte-identical to the pre-M19 nav. -#}
+      Desktop links use a tighter gap so the report fits at that breakpoint. -#}
   {%- set NAV = [
         ('/followers', 'Followers'), ('/influential', 'Influential'),
         ('/verified', 'Verified'), ('/circles', 'Circles'),
         ('/institutions', 'Institutions'), ('/relationships', 'Relationships'),
+        ('/post-responses', 'Post responses'),
         ('/changes', 'Changes'), ('/ignored', 'Hidden'),
         ('/settings', 'Settings')] -%}
   <nav class="border-b-2 border-slate-900 bg-white">
-    {#- The pre-M19 row, unchanged apart from `hidden xl:flex`. Deliberately
-        identical: this layout worked, and trying to improve it while fixing
-        the break made things worse — `flex-wrap` plus `ml-auto` sends the
-        actor span to a second line, 115px of nav against the original 95. -#}
-    <div class="mx-auto hidden max-w-6xl items-baseline gap-6 px-6 py-4 xl:flex">
+    {#- Keep a single row at desktop. The actor label can truncate for longer handles. -#}
+    <div class="mx-auto hidden max-w-6xl items-baseline gap-4 px-6 py-4 xl:flex">
       <a href="/" class="font-mono text-xl font-semibold tracking-tight">sonde</a>
       {%- for href, label in NAV %}
       <a href="{{ href }}"
-         class="font-mono text-xs uppercase tracking-widest text-slate-500 hover:text-red-800">{{ label }}</a>
+         class="shrink-0 font-mono text-xs uppercase tracking-widest text-slate-500 hover:text-red-800 aria-[current=true]:font-semibold aria-[current=true]:text-red-800"
+         {% if request and (request.url.path == href or request.url.path.startswith(href ~ '/')) %}aria-current="true"{% endif %}>{{ label }}</a>
       {%- endfor %}
-      <span class="ml-auto font-mono text-xs uppercase tracking-widest text-slate-400">{{ settings.actor }}</span>
+      <span class="ml-auto min-w-0 truncate font-mono text-xs uppercase tracking-widest text-slate-400">{{ settings.actor }}</span>
       {#- The build stamp opens a panel saying whether the branch has moved past
           what is running. A native <details>, so with JavaScript off it still
           opens and still shows the commit and the build time — only the
@@ -88,7 +87,8 @@
         {%- for href, label in NAV %}
         <a href="{{ href }}"
            class="flex min-h-[44px] items-center border-t border-slate-100 font-mono
-                  text-xs uppercase tracking-widest text-slate-500 hover:text-red-800">{{ label }}</a>
+                  text-xs uppercase tracking-widest text-slate-500 hover:text-red-800 aria-[current=true]:font-semibold aria-[current=true]:text-red-800"
+           {% if request and (request.url.path == href or request.url.path.startswith(href ~ '/')) %}aria-current="true"{% endif %}>{{ label }}</a>
         {%- endfor %}
       </div>
     </details>

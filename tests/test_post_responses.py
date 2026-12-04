@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
+
+import httpx
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,11 +24,13 @@ def post(rkey: str, did: str = OPERATOR) -> str:
 def response(
     did: str, kind: str, subject: str | None, key: str, *,
     when: str | None = None, direction: str = "inbound", thread: str | None = None,
+    reply_parent: str | None | bool = True,
 ) -> dict:
     return {
         "did": did, "direction": direction, "kind": kind,
         "uri": f"at://{did}/app.bsky.feed.post/{key}", "subject": subject,
         "thread": thread, "occurred_at": when or NOW.isoformat(),
+        "reply_parent": (subject if reply_parent is True else reply_parent) if kind == "reply" else None,
     }
 
 
@@ -198,3 +203,122 @@ def test_detail_paginates_people_without_changing_totals_or_the_window(client):
         "did:plc:person25", "did:plc:person26", "did:plc:person27",
         "did:plc:person28", "did:plc:person29",
     ]
+
+
+def test_reply_targets_follow_the_parent_and_preserve_unconfirmed_history(client):
+    async def seed():
+        await store.set_meta("subject_did", OPERATOR)
+        root, comment = post("root"), post("comment")
+        did = "did:plc:replier"
+        await store.record_interactions([
+            response(did, "reply", root, "legacy", thread=root, reply_parent=None),
+            response(did, "reply", root, "nested", thread=root,
+                     reply_parent=post("stranger", "did:plc:stranger")),
+            response(did, "reply", root, "direct", thread=root, reply_parent=comment),
+            response(did, "reply", post("unverified"), "old", reply_parent=None),
+        ])
+
+    client.portal.call(seed)
+    report = client.get("/post-responses").context
+    assert [(row["rkey"], row["replies"]) for row in report["posts"]] == [("comment", 1)]
+    assert report["summary"]["unconfirmed"] == 2
+    assert report["summary"]["total"] == 1
+    legacy = client.get("/post-responses?order=historical").context
+    assert [(row["rkey"], row["total"], row["unconfirmed"]) for row in legacy["posts"]] == [
+        ("root", 0, 1), ("unverified", 0, 1),
+    ]
+    history = client.get("/post-responses/root").context
+    assert history["post"]["unconfirmed"] == 1
+    assert history["responders"] == []
+    assert client.get("/post-responses/unverified").status_code == 200
+    answer = client.get("/post-responses/comment").context
+    assert answer["responders"][0]["replies"] == 1
+
+
+def test_report_distinguishes_observed_counts_covered_zeros_and_unknown_days(client):
+    today = NOW.replace(hour=0, minute=0, second=0)
+    start = today - timedelta(days=4)
+    when = (today - timedelta(days=2)).isoformat()
+
+    async def seed():
+        await store.set_meta("subject_did", OPERATOR)
+        await store.set_meta("interactions_inbound_synced_to_coverage", json.dumps({
+            "intervals": [[start.isoformat(), (start + timedelta(days=1)).isoformat()]],
+            "outcome": "gap",
+        }))
+        await store.record_interactions([
+            response("did:plc:person", "like", post("one"), "1", when=when),
+            response("did:plc:person", "like", post("two"), "2", when=when),
+            response("did:plc:person", "like", post("future"), "3", when=(NOW + timedelta(days=2)).isoformat()),
+        ])
+
+    client.portal.call(seed)
+    result = client.get("/post-responses?days=7").context
+    assert [result["summary"][key] for key in ("posts", "people", "total")] == [2, 1, 2]
+    days = {str(bucket["start"]): (bucket["total"], bucket["covered"]) for bucket in result["trend"]}
+    assert days[str(start.date())] == (0, True)
+    assert days[str((start - timedelta(days=1)).date())] == (0, False)
+    assert days[str((today - timedelta(days=2)).date())] == (2, False)
+
+
+def test_filtering_and_sorting_people_preserves_post_totals_and_navigation(client):
+    async def seed():
+        await store.set_meta("subject_did", OPERATOR)
+        await store.upsert_actor(actor("did:plc:a", handle="zed.test"))
+        await store.upsert_actor(actor("did:plc:z", handle="a.test"))
+        await store.mark_seen("did:plc:a", 0)
+        await store.mark_seen("did:plc:z", 0)
+        await store.record_interactions([
+            response("did:plc:a", "like", post("discussion"), "1"),
+            response("did:plc:a", "reply", post("discussion"), "2"),
+            response("did:plc:z", "reply", post("discussion"), "3"),
+            response("did:plc:unknown", "reply", post("discussion"), "4"),
+        ])
+
+    client.portal.call(seed)
+    result = client.get("/post-responses/discussion?days=7&order=latest&list_page=2&kind=replies&audience=current&responder_order=profile")
+    assert result.context["post"]["total"] == 4
+    assert result.context["matched_people"] == 2
+    assert [row["handle"] for row in result.context["responders"]] == ["a.test", "zed.test"]
+    assert "/post-responses?days=7&amp;order=latest&amp;page=2" in result.text
+
+
+def test_preview_load_is_opt_in_bounded_and_uses_the_existing_cache(client, monkeypatch):
+    from sonde.api import client as client_module
+
+    real = client_module.BlueskyClient
+    calls = []
+    valid = False
+
+    def get_posts(request):
+        uris = request.url.params.get_list("uris")
+        calls.append(uris)
+        data = {"posts": [{"uri": uris[0], "record": {"text": "Actual post text"}}]} if valid else {}
+        return httpx.Response(200, json=data)
+
+    monkeypatch.setattr(client_module, "BlueskyClient", lambda **kwargs: real(
+        transport=httpx.MockTransport(get_posts), **kwargs,
+    ))
+    client.portal.call(store.set_meta, "subject_did", OPERATOR)
+    client.portal.call(store.record_interactions, [
+        response("did:plc:person", "like", post(f"post-{i:02}"), str(i)) for i in range(30)
+    ])
+    assert client.get("/post-responses").status_code == 200
+    assert calls == []
+    rejected = client.post("/post-responses?days=7", headers={"sec-fetch-site": "same-site"})
+    assert rejected.status_code == 403 and calls == []
+    failure = client.post("/post-responses?days=7")
+    assert failure.status_code == 200
+    assert "couldn’t load post text" in failure.text
+    assert client.portal.call(store.post_previews, [post("post-00")]) == {}
+    valid = True
+    response_page = client.post("/post-responses?days=7")
+    assert len(calls) == 2 and all(len(batch) == 25 for batch in calls)
+    assert "Actual post text" in response_page.text
+    assert client.portal.call(store.post_previews, [post("post-00"), post("post-01")]) == {
+        post("post-00"): "Actual post text", post("post-01"): None,
+    }
+    client.post("/post-responses?days=7")
+    assert len(calls) == 2
+    assert client.post("/post-responses/unseen").status_code == 404
+    assert len(calls) == 2

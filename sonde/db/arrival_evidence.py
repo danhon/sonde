@@ -16,20 +16,9 @@ async def compare_windows(did: str, days: int) -> dict:
     prefix = post_responses.post_prefix(did)
     db = await store._db()
     async with db.execute(
-        """WITH captures AS MATERIALIZED (
-               SELECT i.id, i.did, i.kind, i.subject, julianday(i.occurred_at) AS moment
-                 FROM interactions i
-                 LEFT JOIN follower_state fs ON fs.did = i.did
-                 LEFT JOIN actors a ON a.did = i.did
-                WHERE i.direction = 'inbound'
-                  AND i.kind IN ('like', 'repost', 'reply', 'quote')
-                  AND i.subject GLOB :pattern
-                  AND length(substr(i.subject, :key_start)) BETWEEN 1 AND 512
-                  AND substr(i.subject, :key_start) NOT IN ('.', '..')
-                  AND substr(i.subject, :key_start) NOT GLOB '*[^A-Za-z0-9._~:-]*'
-                  AND fs.ignored_at IS NULL
-                  AND (NOT :hide_private
-                       OR COALESCE(a.labels, '') NOT LIKE '%no-unauthenticated%')
+        f"""WITH {post_responses.visible_capture_ctes()}, captures AS MATERIALIZED (
+               SELECT id, did, kind, subject, moment
+                 FROM visible WHERE {post_responses.RECORD_KEY_SQL}
            ), coverage AS (
                SELECT MIN(moment) AS first, MAX(moment) AS last FROM captures
            ), episodes AS (
@@ -82,7 +71,7 @@ async def compare_windows(did: str, days: int) -> dict:
                  AND i.moment < e.anchor
             ORDER BY e.anchor DESC, e.id DESC, i.moment DESC, i.id DESC""",
         {
-            "pattern": prefix + "*", "key_start": len(prefix) + 1, "days": days,
+            "pattern": prefix + "*", "rkey_start": len(prefix) + 1, "days": days,
             "hide_private": settings.respect_no_unauthenticated,
         },
     ) as cur:

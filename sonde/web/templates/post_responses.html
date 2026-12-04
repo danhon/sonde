@@ -1,177 +1,163 @@
 {% extends "base.html" %}
 {% from "_sort.html" import qs with context %}
+{% from "_post_responses.html" import count, counts, load_text, pagination, preview_status, select, submit with context %}
 {% set selection = {'days': days, 'order': order} %}
-{% set back_to_list = qs(selection, {'page': list_page if list_page > 1 else none}) %}
-{% set page_selection = {
-  'days': days, 'order': order, 'list_page': list_page if post and list_page > 1 else none
-} %}
-{% set audiences = {
-  'current': 'Current follower', 'former': 'Former follower',
-  'other': 'Other known account', 'unknown': 'Profile unknown'
-} %}
-{% set kinds = [('likes', 'Likes'), ('reposts', 'Reposts'), ('replies', 'Replies'), ('quotes', 'Quotes')] %}
-
-{% macro metrics(row, columns) %}
-<dl class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
-  {% for field, label in columns %}
-  <div class="flex items-baseline gap-1">
-    <dt>{{ label }}</dt>
-    <dd class="font-mono font-semibold tabular-nums text-slate-900">{{ "{:,}".format(row[field]) }}</dd>
-  </div>
-  {% endfor %}
-</dl>
-{% endmacro %}
-
-{% macro summary(row) %}
-<div class="space-y-2">
-  {{ metrics(row, [('people', 'People'), ('total', 'Responses')] + kinds) }}
-  {{ metrics(row, [
-    ('current_followers', 'Current followers'), ('former_followers', 'Former followers'),
-    ('other_people', 'Other known accounts'), ('unknown_people', 'Profiles unknown')
-  ]) }}
-</div>
-{% endmacro %}
-
-{% macro latest(row) %}
-  {% if row.latest_at %}<span>Latest response
-    <time datetime="{{ row.latest_at }}">{{ row.latest_at[:16] | replace('T', ' ') }} UTC</time>
-  </span>{% endif %}
-{% endmacro %}
-
+{% set historical = order == 'historical' %}
 {% block title %}Post responses — sonde{% endblock %}
 {% block content %}
-<div class="flex flex-wrap items-baseline gap-4 border-b border-slate-300 pb-3">
-  <h1 class="font-mono text-xs font-semibold uppercase tracking-widest text-red-800">Post responses</h1>
-  {% if post %}
-  <a href="/post-responses{{ back_to_list }}" class="ml-auto font-mono text-xs text-red-800 hover:underline">← All posts</a>
-  {% else %}
-  <a href="/interactions" class="ml-auto font-mono text-xs text-red-800 hover:underline">← Interactions</a>
-  {% endif %}
-</div>
-
-{% if known_operator %}
-<p class="mt-4 max-w-2xl text-sm text-slate-600">
-  Counts reflect the responses Sonde has captured during the selected window.
-  Follower status reflects Sonde’s latest follower data.
-</p>
-
-<form method="get" class="mt-4 flex flex-wrap items-end gap-3 border-b border-slate-200 pb-4">
-  <label class="flex flex-col gap-1">
-    <span class="font-mono text-xs text-slate-600">Response window</span>
-    <select name="days" class="border border-slate-300 bg-white px-2 py-1 text-sm">
-      {% for value, label in windows.items() %}
-      <option value="{{ value }}"{% if value == days %} selected{% endif %}>{{ label }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  {% if post %}
-  <input type="hidden" name="order" value="{{ order }}">
-  {% else %}
-  <label class="flex flex-col gap-1">
-    <span class="font-mono text-xs text-slate-600">Rank posts by</span>
-    <select name="order" class="border border-slate-300 bg-white px-2 py-1 text-sm">
-      {% for value, label in orders.items() %}
-      <option value="{{ value }}"{% if value == order %} selected{% endif %}>{{ label }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  {% endif %}
-  <button type="submit" class="bg-slate-900 px-4 py-1.5 font-mono text-xs uppercase tracking-widest text-white hover:bg-red-800">Apply</button>
-</form>
-{% endif %}
+<header class="flex flex-wrap items-end justify-between gap-3 border-b border-slate-300 pb-5">
+  <div>
+    <h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">Post responses</h1>
+    <p class="mt-2 max-w-2xl text-sm text-slate-600">See which of your Bluesky posts drew responses, when they came in, and who responded.</p>
+  </div>
+  <a href="/interactions" class="inline-flex min-h-[44px] items-center text-sm font-semibold text-red-800 hover:underline">All interactions →</a>
+</header>
 
 {% if not known_operator %}
-<div class="mt-6 border border-dashed border-slate-400 px-6 py-8 text-center">
-  <p class="text-sm font-semibold">Sonde hasn’t resolved the operator’s Bluesky DID yet.</p>
-  <p class="mt-2 text-sm text-slate-600">Run a follower sync from <a href="/settings" class="text-red-800 hover:underline">settings</a> to resolve it.</p>
+<div class="mt-6 rounded-lg border border-dashed border-slate-400 bg-white p-6">
+  <p class="font-semibold">Sonde hasn’t resolved the operator’s Bluesky DID yet.</p>
+  <p class="mt-2 text-sm text-slate-600">Run a follower sync from <a href="/settings" class="font-semibold text-red-800 hover:underline">Settings</a> to find the account.</p>
 </div>
-{% elif post %}
-<article class="mt-4 space-y-3 border border-slate-300 bg-white p-4">
-  <h2 class="font-mono text-xs uppercase tracking-widest text-slate-600">Post</h2>
-  {% if post.preview %}
-  <p class="whitespace-pre-wrap break-words text-sm">{{ post.preview }}</p>
-  {% else %}
-  <p class="break-all font-mono text-sm">{{ post.rkey }}</p>
-  {% endif %}
-  <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-slate-600">
-    <a href="{{ post.url }}" class="text-red-800 hover:underline">Open post on Bluesky ↗</a>
-    {{ latest(post) }}
-  </div>
-  {{ summary(post) }}
-</article>
+{% else %}
+<form method="get" class="my-5 flex flex-wrap items-end gap-3">
+  {{ select('days', 'Response window', days, windows) }}
+  {{ select('order', 'Rank posts by', order, orders) }}
+  {{ submit('Apply') }}
+</form>
 
-<h2 class="mt-6 font-mono text-xs font-semibold uppercase tracking-widest text-slate-600">Responders</h2>
-{% if responders %}
-<div class="mt-2 overflow-x-auto">
-  <table class="w-full text-sm">
-    <thead>
-      <tr class="border-b border-slate-300 text-left font-mono text-[10px] uppercase tracking-widest text-slate-500">
-        <th scope="col" class="py-2 pr-4">Profile</th>
-        <th scope="col" class="py-2 pr-4">Follower status</th>
-        {% for field, label in [('total', 'Total')] + kinds %}
-        <th scope="col" class="py-2 pr-4 text-right">{{ label }}</th>
-        {% endfor %}
-      </tr>
-    </thead>
-    <tbody>
-      {% for person in responders %}
-      <tr class="border-b border-slate-200">
-        <td class="py-2 pr-4">
-          <a href="{{ person.profile_url }}" class="font-mono text-xs text-red-800 hover:underline">
-            {{ person.handle or person.did }}
-          </a>
-          {% if person.display_name %}
-          <span class="block text-xs text-slate-600">{{ person.display_name }}</span>
-          {% endif %}
-        </td>
-        <td class="py-2 pr-4 text-xs text-slate-600">{{ audiences[person.audience] }}</td>
-        {% for field, label in [('total', 'Total')] + kinds %}
-        <td class="py-2 pr-4 text-right font-mono tabular-nums">{{ "{:,}".format(person[field]) }}</td>
-        {% endfor %}
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
-{% elif page == 1 %}
-<p class="mt-2 text-sm text-slate-600">No captured responses for this post in the selected window.</p>
-{% endif %}
-{% elif posts %}
-<ol class="mt-4 space-y-2">
-  {% for item in posts %}
-  <li class="space-y-2 border border-slate-300 bg-white p-4">
-    <h2 class="break-words text-sm font-semibold">
-      <a href="/post-responses/{{ item.rkey | urlencode }}{{ qs(page_selection, {'list_page': list_page if list_page > 1 else none}) }}"
-         class="text-red-800 hover:underline">{{ (item.preview or item.rkey) | truncate(160, true, '…') }}</a>
-    </h2>
-    <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-slate-600">
-      <a href="{{ item.url }}" class="text-red-800 hover:underline">Bluesky ↗</a>
-      {{ latest(item) }}
+<section aria-label="Selected window totals" class="overflow-hidden rounded-lg border border-slate-200 bg-white">
+  <dl class="grid grid-cols-2 sm:grid-cols-3">
+    {% for key, label in [('posts', 'Posts with responses'), ('people', 'Distinct people'), ('total', 'Captured responses')] %}
+    <div class="min-w-0 p-3 sm:px-6 sm:py-5 {{ 'col-span-2 border-b border-slate-200 sm:col-span-1 sm:border-b-0' if loop.first else 'border-slate-200 sm:border-l' }}{% if loop.last %} border-l{% endif %}">
+      <dt class="text-xs font-medium text-slate-600 sm:text-sm">{{ label }}</dt>
+      <dd class="mt-1 break-words font-mono text-xl font-semibold tracking-tight tabular-nums sm:text-3xl">{{ count(summary[key]) }}</dd>
     </div>
-    {{ summary(item) }}
-  </li>
-  {% endfor %}
-</ol>
-{% elif page == 1 %}
-<div class="mt-6 border border-dashed border-slate-400 px-6 py-8 text-center">
-  <p class="text-sm font-semibold">No captured responses in the selected window.</p>
-  <p class="mt-2 text-sm text-slate-600">
-    Try another window or run <a href="/settings" class="text-red-800 hover:underline">Sync interactions</a>.
+    {% endfor %}
+  </dl>
+  <div class="border-t border-slate-200 px-3 py-3 sm:px-6">{{ counts(summary, kinds.items()) }}</div>
+</section>
+
+{% if trend %}
+<section class="mt-5 rounded-lg border border-slate-200 bg-white p-4 sm:p-6" aria-labelledby="responses-over-time">
+  <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+    <h2 id="responses-over-time" class="text-lg font-semibold tracking-tight">Responses over time</h2>
+    <p class="font-mono text-xs text-slate-600">{{ trend_interval }} · UTC</p>
+  </div>
+  {% if summary.first_day %}
+  <p class="mt-1 text-xs text-slate-600">Responses captured from {{ summary.first_day }} through {{ summary.last_day }} in this window.</p>
+  {% endif %}
+  <figure class="mt-4" aria-hidden="true">
+    <div class="flex h-28 min-w-0 items-end gap-px border-b border-slate-300 bg-slate-50 sm:h-36 sm:gap-1">
+      {% for bucket in trend %}
+      <div class="relative h-full min-w-0 flex-1" title="{{ bucket.start }}{% if bucket.start != bucket.end %} to {{ bucket.end }}{% endif %}. {% if bucket.total %}{{ count(bucket.total) }} captured{% elif bucket.covered %}0 captured{% else %}No recorded coverage{% endif %}">
+        {% if bucket.total %}
+        <div class="absolute inset-x-0 bottom-0 min-h-[3px] rounded-t-sm {{ 'bg-red-800' if bucket.covered else 'bg-red-300' }}" style="height: {{ bucket.height }}%"></div>
+        {% elif bucket.covered %}
+        <div class="absolute inset-x-0 bottom-0 h-0.5 bg-slate-500"></div>
+        {% else %}
+        <div class="absolute inset-x-0 bottom-0 border-b border-dashed border-slate-400"></div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    <div class="mt-2 flex justify-between gap-2 font-mono text-xs text-slate-600">
+      <span>{{ trend[0].start }}</span><span>{{ trend[-1].end }}</span>
+    </div>
+  </figure>
+  <p class="mt-3 max-w-2xl text-xs leading-relaxed text-slate-600">
+    Dark bars and solid ticks mark periods covered by recorded notification scans. Pale bars show responses Sonde captured in periods with incomplete or unknown coverage. Dashes mark gaps with no captured responses.
   </p>
-</div>
+  <details class="mt-3 border-t border-slate-200 pt-2">
+    <summary class="w-fit cursor-pointer py-1 text-sm font-semibold text-red-800 hover:underline">View trend data</summary>
+    <div class="mt-2 overflow-x-auto">
+      <table class="w-full text-left text-sm">
+        <thead class="border-b border-slate-300 text-xs text-slate-600">
+          <tr><th scope="col" class="py-2 pr-2">Period (UTC)</th><th scope="col" class="pr-2 text-right">Captured</th><th scope="col" class="pl-2">Scan coverage</th></tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for bucket in trend %}
+          <tr>
+            <th scope="row" class="py-2 pr-2 font-medium">{{ bucket.start }}{% if bucket.start != bucket.end %} – {{ bucket.end }}{% endif %}</th>
+            <td class="pr-2 text-right font-mono tabular-nums">{{ count(bucket.total) if bucket.total or bucket.covered else '—' }}</td>
+            <td class="pl-2">{{ 'Recorded' if bucket.covered else 'Incomplete or unknown' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+</section>
 {% endif %}
 
-{% if page > 1 or has_next %}
-{% if page > 1 and known_operator and not (posts or responders) %}
-<p class="mt-4 text-sm text-slate-600">No results on this page.</p>
+{% if summary.unconfirmed %}
+<aside class="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
+  <p><strong>{{ count(summary.unconfirmed) }} historical {{ 'reply' if summary.unconfirmed == 1 else 'replies' }} with an unconfirmed target.</strong>
+    Older notifications named a post without recording which post the reply was answering. The response totals and trend exclude these replies.
+    {% if not historical %}<a href="{{ qs(selection, {'order': 'historical'}) }}" class="font-semibold text-red-800 hover:underline">Browse historical replies →</a>{% endif %}
+  </p>
+</aside>
 {% endif %}
-<nav class="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm" aria-label="Pagination">
-  <div class="flex flex-wrap items-center gap-4">
-    {% if page > 2 %}<a href="{{ qs(page_selection) }}" class="text-red-800 hover:underline">First page</a>{% endif %}
-    {% if page > 1 %}<a href="{{ qs(page_selection, {'page': page - 1}) }}" class="text-red-800 hover:underline">← Previous</a>{% endif %}
+
+<section class="mt-7" aria-labelledby="ranked-posts">
+  <header class="flex flex-wrap items-end justify-between gap-3 border-b border-slate-300 pb-3">
+    <div>
+      <h2 id="ranked-posts" class="text-xl font-semibold tracking-tight">{{ 'Posts named in historical replies' if historical else 'Ranked posts' }}</h2>
+      {% if posts %}
+      <p class="mt-1 text-xs text-slate-600">Showing {{ count((page - 1) * page_size + 1) }}–{{ count((page - 1) * page_size + posts|length) }} of {{ count(summary.historical_posts if historical else summary.posts) }}</p>
+      {% endif %}
+    </div>
+    {% if missing_previews %}{{ load_text(qs(selection, {'page': page}), 'Load post text for this page') }}{% endif %}
+  </header>
+  {% if preview_failed %}<p role="status" class="mt-3 text-sm text-red-800">Sonde couldn’t load post text just now. Try again in a moment.</p>{% endif %}
+  {% if posts %}
+  <ol start="{{ (page - 1) * page_size + 1 }}" class="mt-3 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
+    {% for item in posts %}
+    <li class="grid min-w-0 gap-2 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-5 sm:px-5">
+      <div class="min-w-0">
+        <h3 class="break-words text-base font-semibold leading-snug">
+          <a href="/post-responses/{{ item.rkey | urlencode }}{{ qs(selection, {'list_page': page if page > 1 else none}) }}"
+             class="text-slate-900 underline decoration-slate-300 underline-offset-4 hover:text-red-800 hover:decoration-red-800">
+            {{ item.preview | trim | truncate(160, false, '…') if item.preview and item.preview | trim else ('Post ' ~ item.rkey | truncate(24, true, '…')) }}
+          </a>
+        </h3>
+        <div class="mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-slate-600">
+          {% if not item.preview or not item.preview | trim %}<span>{{ preview_status(item) }}</span>{% endif %}
+          {% if historical and item.last_unconfirmed_day %}
+          <span>Last named <time datetime="{{ item.last_unconfirmed_day }}">{{ item.last_unconfirmed_day }}</time></span>
+          {% elif item.latest_at %}
+          <span>Latest response <time datetime="{{ item.latest_at }}">{{ item.latest_at[:10] }}</time></span>
+          {% endif %}
+          <a href="{{ item.url }}" class="font-medium text-red-800 hover:underline">Open in Bluesky ↗</a>
+        </div>
+      </div>
+      <dl class="flex flex-wrap items-start gap-x-4 gap-y-1 sm:justify-end sm:text-right">
+        {% for field, label in ([('unconfirmed', 'Unconfirmed replies'), ('total', 'Captured responses')] if historical else [('people', 'People'), ('total', 'Responses')]) %}
+        <div class="flex flex-row-reverse items-baseline gap-x-1.5 sm:block">
+          <dt class="text-xs text-slate-600">{{ label }}</dt>
+          <dd class="font-mono text-sm font-semibold tabular-nums sm:text-lg">{{ count(item[field]) }}</dd>
+        </div>
+        {% endfor %}
+      </dl>
+      {% if item.total %}
+      <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 sm:col-span-2">
+        {{ counts(item, kinds.items()) }}
+        {% if item.current_followers or item.former_followers %}
+        {{ counts(item, [('current_followers', 'Current followers'), ('former_followers', 'Former followers')]) }}
+        {% endif %}
+      </div>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+  {% elif page > 1 %}
+  <p class="mt-4 text-sm text-slate-600">No posts on this page.</p>
+  {% else %}
+  <div class="mt-3 rounded-lg border border-dashed border-slate-300 bg-white p-6">
+    <p class="font-semibold">{{ 'No posts named in historical replies in this window.' if historical else 'No captured post responses in this window.' }}</p>
+    <p class="mt-2 text-sm text-slate-600">Try a longer window or <a href="/settings" class="font-semibold text-red-800 hover:underline">sync interactions in Settings</a>.</p>
   </div>
-  <span class="font-mono text-xs text-slate-600">Page {{ page }}</span>
-  {% if has_next %}<a href="{{ qs(page_selection, {'page': page + 1}) }}" class="text-red-800 hover:underline">Next →</a>{% endif %}
-</nav>
+  {% endif %}
+  {{ pagination(selection, page, has_next, 'Post pages') }}
+</section>
 {% endif %}
 {% endblock %}
