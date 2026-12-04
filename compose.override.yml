@@ -2,7 +2,5 @@
 # their own Compose files to supply a private network and reverse proxy.
 services:
   app:
-    environment:
-      BLUESKY_ACTOR: "${BLUESKY_ACTOR:?Set BLUESKY_ACTOR in .env to a Bluesky handle or DID}"
     ports:
       - "127.0.0.1:8090:8090"
