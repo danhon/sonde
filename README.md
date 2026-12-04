@@ -51,6 +51,7 @@ login of its own: run it behind one (Running it yourself).
 | `/influential` | Leaderboard — **by reach** or **by relevance to you** — each row decomposed |
 | `/verified` | The 147, grouped by issuing verifier |
 | `/changes` | Arrival/departure timeline |
+| `/post-responses` | Rank your posts, see captured response trends, and open a post to filter and sort its responders |
 | `/api/status` | Live job progress, next scheduled runs, last-sync age (polled by the nav strip) |
 | `/api/v1/*` | Machine-readable JSON for other programs — token, not Authelia. See [API.md](API.md) |
 | `/healthz` | Unauthenticated liveness probe — also reports running jobs and scheduler state |
@@ -58,6 +59,26 @@ login of its own: run it behind one (Running it yourself).
 Every page carries a live activity strip showing what is running, how far
 through it is, and when the next job is due — polling every 3s while a job runs
 and every 15s when idle.
+
+### Post responses
+
+Open **Post responses** in Sonde’s navigation. Pick a response window and rank
+posts by distinct people, captured responses, direct replies, or latest
+response. Sonde counts responses by when it observed them through Bluesky
+notifications. Distinct people are counted once across the selected window.
+Open a post to see how people responded and filter by response type or current
+follower status.
+
+The trend shows captured likes, reposts, direct replies, and quotes. The chart
+marks dates with incomplete or unknown notification scan coverage. Use **Browse
+historical replies** to see posts named by older notifications that lack a
+captured immediate parent. Those replies have their own counts apart from the
+response totals and responder list.
+
+Select **Load post text for this page** to look up text for up to 25 displayed
+posts. Post details offer a lookup for that post. Sonde reuses the local preview
+cache and links to Bluesky even when the text is unavailable. A Bluesky app
+password is needed to collect new notifications.
 
 ### Review the prototypes
 

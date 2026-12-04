@@ -58,10 +58,18 @@ def _timestamp(value: str | None) -> str | None:
     )
 
 
+def _parent_of(record: dict) -> str | None:
+    reply = record.get("reply")
+    parent = reply.get("parent") if isinstance(reply, dict) else None
+    uri = parent.get("uri") if isinstance(parent, dict) else None
+    return uri if isinstance(uri, str) and uri else None
+
+
 def _thread_of(record: dict) -> str | None:
-    reply = record.get("reply") or {}
-    root = reply.get("root") or {}
-    return root.get("uri") or reply.get("parent", {}).get("uri")
+    reply = record.get("reply")
+    root = reply.get("root") if isinstance(reply, dict) else None
+    uri = root.get("uri") if isinstance(root, dict) else None
+    return uri if isinstance(uri, str) and uri else _parent_of(record)
 
 
 def _inbound_row(scan: InteractionScan, note: dict, when: str) -> None:
@@ -71,9 +79,12 @@ def _inbound_row(scan: InteractionScan, note: dict, when: str) -> None:
         return
     scan.authors.setdefault(author, note["author"])
     subject = note.get("reasonSubject")
+    record = note.get("record")
+    record = record if isinstance(record, dict) else {}
     scan.rows.append({
         "did": author, "direction": "inbound", "kind": reason, "uri": note.get("uri"),
-        "subject": subject, "thread": _thread_of(note.get("record") or {}) or subject,
+        "subject": subject, "thread": _thread_of(record) or subject,
+        "reply_parent": _parent_of(record) if reason == "reply" else None,
         "occurred_at": when,
     })
 

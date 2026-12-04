@@ -137,6 +137,7 @@ MIGRATIONS: dict[str, list[tuple[str, str]]] = {
         # absorbed it, rather than looking like it was thrown away.
         ("merged_into", "TEXT"),
     ],
+    "interactions": [("reply_parent", "TEXT")],
     "group_members": [
         ("decided_at", "TEXT"),
     ],
@@ -150,6 +151,11 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
         for name, decl in columns:
             if name not in existing:
                 await conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+    # The schema runs before column migrations on existing databases.
+    await conn.execute("""CREATE INDEX IF NOT EXISTS idx_int_inbound_reply_parent
+                          ON interactions (reply_parent)
+                          WHERE direction = 'inbound' AND kind = 'reply'
+                            AND reply_parent IS NOT NULL""")
 
 
 async def close() -> None:
@@ -1848,8 +1854,8 @@ async def record_interactions(rows: list[dict]) -> int:
 async def _record_interactions(db: aiosqlite.Connection, rows: list[dict]) -> None:
     await db.executemany(
         """INSERT INTO interactions
-             (did, direction, kind, uri, subject, thread, occurred_at)
-           VALUES (?,?,?,?,?,?,?)
+             (did, direction, kind, uri, subject, thread, reply_parent, occurred_at)
+           VALUES (?,?,?,?,?,?,?,?)
            ON CONFLICT (did, direction, kind, uri) DO NOTHING""",
         # A NULL uri would defeat the UNIQUE constraint — SQLite treats NULLs
         # as distinct — so an interaction without one would re-insert on every
@@ -1857,7 +1863,7 @@ async def _record_interactions(db: aiosqlite.Connection, rows: list[dict]) -> No
         # the deduplication depends on.
         [(r["did"], r["direction"], r["kind"],
           r.get("uri") or f"synthetic:{r['did']}:{r['kind']}:{r['occurred_at']}",
-          r.get("subject"), r.get("thread"), r["occurred_at"]) for r in rows],
+          r.get("subject"), r.get("thread"), r.get("reply_parent"), r["occurred_at"]) for r in rows],
     )
 
 
@@ -4725,15 +4731,16 @@ async def post_previews(uris: Sequence[str]) -> dict[str, str | None]:
         return {r["uri"]: r["text"] for r in await cur.fetchall()}
 
 
-async def save_post_previews(texts: dict[str, str | None]) -> None:
+async def save_post_previews(texts: dict[str, str | None], *, only_missing: bool = False) -> None:
     if not texts:
         return
-    db = await _db()
     now = utcnow()
-    await db.executemany(
-        """INSERT INTO post_previews (uri, text, fetched_at) VALUES (?,?,?)
-           ON CONFLICT (uri) DO UPDATE SET text = excluded.text,
-                                           fetched_at = excluded.fetched_at""",
-        [(uri, text, now) for uri, text in texts.items()],
+    on_conflict = "DO NOTHING" if only_missing else (
+        "DO UPDATE SET text = excluded.text, fetched_at = excluded.fetched_at"
     )
-    await db.commit()
+    async with _write_transaction() as db:
+        await db.executemany(
+            f"""INSERT INTO post_previews (uri, text, fetched_at) VALUES (?,?,?)
+                ON CONFLICT (uri) {on_conflict}""",
+            [(uri, text, now) for uri, text in texts.items()],
+        )

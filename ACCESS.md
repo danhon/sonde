@@ -83,7 +83,7 @@ Explicitly not public, each for its own reason:
 | `/export.csv` | Bulk enumeration of ~10k people is a different artefact from a page you can read |
 | `/settings` | Job control, SMTP, weights, backup state, run history |
 | `/circles`, `/circles/*` | The operator's private classification of named people |
-| `/relationships`, `/interactions` | Derived from the operator's own notification history |
+| `/relationships`, `/interactions`, `/post-responses`, `/post-responses/*` | Derived from the operator's own notification history |
 | `/institutions` | Roster inference plus a weight control |
 | `/ignored` | Publishing "sonde hid this person, because a moderation list names them" republishes an accusation |
 | `/build` | Commit subjects from a **private** repo |

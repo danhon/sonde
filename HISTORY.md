@@ -1732,3 +1732,22 @@ Measured by copying the live database out of the container to a temporary
 directory and querying it read-only with `sqlite3`; the copy was deleted
 afterwards. The numbers above are from that copy on 2026-11-26, not from a
 snapshot five months old.
+
+### Post responses report
+
+Post responses graduated from the prototype list into Sonde's navigation.
+The report uses the operator's captured notifications to rank posts, chart
+activity by response time, and show who responded. The trend uses recorded
+scan intervals to identify covered periods. Older activity and gaps in
+coverage can still contain individual captured responses.
+
+The collector now keeps the immediate parent from inbound reply records
+beside the existing subject and thread fields. A private review snapshot had
+thousands of replies with only a notification subject and thread root. The
+report keeps those as separately browsable historical evidence. No migration
+can reconstruct the parent from those fields.
+
+Only a few of the first 25 posts in the snapshot's default ranking had
+cached text. The report offers a single bounded Bluesky lookup for missing
+previews on the displayed page, through the same cache used by notifications
+and email. Normal page loads read the cache.

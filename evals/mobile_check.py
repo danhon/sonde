@@ -49,7 +49,7 @@ VIEWPORTS = [(320, 568), (375, 667), (390, 844), (768, 1024),
 
 ROUTES = ["/", "/followers", "/influential", "/verified", "/circles",
           "/circles/discover", "/institutions", "/relationships", "/changes",
-          "/ignored", "/settings",
+          "/ignored", "/settings", "/post-responses",
           # Sorted and filtered variants: the widest tables in the app, and the
           # state a phone is most likely to be left in.
           "/followers?order=followers&direction=desc",
@@ -71,7 +71,7 @@ MIN_TAP_PX = 44
 # visible and clickable.
 EXPECTED_LINKS = ["/followers", "/influential", "/verified", "/circles",
                   "/institutions", "/relationships", "/changes", "/ignored",
-                  "/settings"]
+                  "/settings", "/post-responses"]
 
 OVERFLOW_JS = """() => {
     const d = document.documentElement;
