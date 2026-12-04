@@ -10,8 +10,9 @@ from zoneinfo import ZoneInfo
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 
+from sonde.bot_accounts import PACIFIC, configured_accounts
 from sonde.config import settings
-from sonde.db import store
+from sonde.db import bot_analytics as bot_store, store
 from sonde.jobs import registry
 from sonde.sync import runner
 
@@ -225,8 +226,31 @@ async def _catch_up(scheduler: AsyncIOScheduler) -> list[str]:
     return overdue
 
 
+async def run_bot_collection() -> dict:
+    from sonde.sync import bot_analytics
+
+    return await registry.run("bot-collection", bot_analytics.collect)
+
+
+async def run_bot_digest() -> dict:
+    from sonde.notify import bot_digest
+
+    return await registry.run("bot-digest", bot_digest.run_digest)
+
+
 def attach_scheduler(app: FastAPI) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(timezone="UTC")
+    bot_accounts, _ = configured_accounts()
+    if bot_accounts:
+        scheduler.add_job(
+            run_bot_collection, "interval", minutes=15,
+            next_run_time=datetime.now(timezone.utc) + timedelta(minutes=1),
+            id="bot-collection", max_instances=1, coalesce=True, misfire_grace_time=300,
+        )
+        scheduler.add_job(
+            run_bot_digest, "cron", hour=14, minute=0, timezone=PACIFIC,
+            id="bot-digest", max_instances=1, coalesce=True, misfire_grace_time=3600,
+        )
 
     scheduler.add_job(
         run_head, "interval", minutes=settings.head_sweep_minutes,
@@ -309,6 +333,7 @@ def attach_scheduler(app: FastAPI) -> AsyncIOScheduler:
     @app.on_event("startup")
     async def _startup() -> None:
         await store.connect()
+        await bot_store.sync_accounts(bot_accounts, datetime.now(timezone.utc))
         # A restart mid-job leaves rows stuck at `running` forever.
         orphaned = await store.reconcile_orphaned_runs()
         if orphaned:

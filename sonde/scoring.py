@@ -155,12 +155,14 @@ def _verification(verified_status: str | None, trusted: str | None) -> Component
 
 
 def _affinity(sampled: int | None, exact: int | None,
-              scale: float | None = None) -> Component:
-    """Exact where tier 3b has run, sampled index otherwise — labelled either way."""
+              scale: float | None = None, *, complete: bool = True) -> Component:
+    """Named or sampled affinity, with the named result's coverage."""
     if exact is not None:
         value = clamp(exact / AFFINITY_EXACT_FULL)
-        return Component("affinity", value, WEIGHTS["affinity"], "knownFollowers (exact)",
-                         f"{exact:,} accounts you follow also follow them")
+        source = "knownFollowers (exact)" if complete else "knownFollowers (lower bound)"
+        count = f"{exact:,}" if complete else f"At least {exact:,}"
+        return Component("affinity", value, WEIGHTS["affinity"], source,
+                         f"{count} accounts you follow also follow them")
     if sampled is not None:
         # Scale is the observed 99th percentile, not a constant: weighted overlap
         # is proportional to how many sources the index used, so a fixed ceiling
@@ -272,7 +274,7 @@ def score_actor(row: dict, *, verified_source_total: int | None = None,
             row.get("institution_confidence"), row.get("institution_method"),
         ),
         _affinity(row.get("affinity_sampled"), row.get("affinity_exact"),
-                  row.get("affinity_scale")),
+                  row.get("affinity_scale"), complete=row.get("known_coverage", "complete") == "complete"),
         _verified_affinity(row.get("verified_affinity"), verified_source_total),
         _public_profile(row.get("wikidata_sitelinks"), row.get("wikipedia_views_30d")),
         _selectivity(row.get("followers_count"), row.get("follows_count")),

@@ -50,6 +50,7 @@ async def build_index(client: BlueskyClient | None = None, *, cap: int | None = 
     # Edges are kept this time: the weighted sum alone cannot tell you that two
     # followers are followed by the same people, which is what propagation needs.
     edges: list[tuple[str, str]] = []
+    sampled_sources = []
     sources_used = failed = 0
 
     try:
@@ -84,35 +85,32 @@ async def build_index(client: BlueskyClient | None = None, *, cap: int | None = 
             weight = source_weight(source["follows_count"])
             is_verified = source.get("verified_status") == "valid"
             pages = 0
+            reached = set()
             try:
                 async for page, actors in iter_follows(client, source["did"]):
                     pages = page
-                    for a in actors:
-                        did = a.get("did")
-                        if did in followers:
-                            scores[did] = scores.get(did, 0.0) + weight
-                            edges.append((source["did"], did))
-                            if is_verified:
-                                verified_hits[did] = verified_hits.get(did, 0) + 1
+                    reached.update(a.get("did") for a in actors if a.get("did") in followers)
             except Exception:
                 # One unreachable source must not abort a 600-source run.
                 failed += 1
                 log.debug("affinity source %s failed", source["did"], exc_info=True)
                 continue
+            for did in reached - {source["did"]}:
+                scores[did] = scores.get(did, 0.0) + weight
+                edges.append((source["did"], did))
+                if is_verified:
+                    verified_hits[did] = verified_hits.get(did, 0) + 1
             sources_used += 1
+            sampled_sources.append((source["did"], source["handle"], source["follows_count"],
+                                    weight, int(is_verified), pages))
             if index % 25 == 0:
                 await store.record_progress(
                     run_id, pages=sources_used, actors=len(scores), calls=client.calls
                 )
-            await store.record_affinity_source(
-                source["did"], source["handle"], source["follows_count"],
-                weight, is_verified, pages,
-            )
-
-        await store.store_affinity(scores, verified_hits)
-        await store.store_affinity_edges(edges)
-        await store.rescore_all()
-        await store.commit()
+        if sampled_sources:
+            await store.publish_affinity_sample(followers, scores, verified_hits, edges, sampled_sources)
+            await store.rescore_all()
+            await store.commit()
     except Exception as exc:  # noqa: BLE001
         await store.finish_run(run_id, status="failed", error=str(exc), api_calls=client.calls)
         log.exception("affinity index failed")

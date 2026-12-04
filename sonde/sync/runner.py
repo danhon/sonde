@@ -36,47 +36,6 @@ EXPECTED_FULL_SWEEP_PAGES = 115
 log = logging.getLogger("sonde.sync")
 
 
-async def _record_arrivals(
-    actors: list[dict], start_rank: int, *, backfilled: bool
-) -> tuple[int, int]:
-    """Upsert a page of actors. Returns (arrivals, returns)."""
-    arrivals = returns = 0
-    for offset, profile in enumerate(actors):
-        did = profile.get("did")
-        if not did:
-            continue
-        rank = start_rank + offset
-
-        previous_handle = await store.get_handle(did)
-        await store.upsert_actor(profile)
-
-        new_handle = profile.get("handle")
-        if previous_handle and new_handle and previous_handle != new_handle:
-            # A rename is one person with continuous history, not a departure
-            # plus an arrival. Every table keys on DID for exactly this reason.
-            await store.add_event(
-                did, "handle_changed", detail=f"{previous_handle} → {new_handle}"
-            )
-
-        # Free when authenticated: viewer.followedBy is already in the payload.
-        followed_by = (profile.get("viewer") or {}).get("followedBy")
-        if followed_by:
-            await store.record_follow_date(did, followed_by)
-
-        was_absent = await store.mark_seen(did, rank, backfilled=backfilled)
-        if was_absent and not backfilled:
-            # Backfill is not arrival. On day one there is nothing to compare
-            # against, so counting the import would open the timeline with a
-            # cliff that never happened.
-            if previous_handle is None:
-                arrivals += 1
-                await store.add_event(did, "followed")
-            else:
-                returns += 1
-                await store.add_event(did, "returned")
-    return arrivals, returns
-
-
 async def head_sweep(client: BlueskyClient | None = None) -> dict:
     """Cheap check for new followers.
 
@@ -92,7 +51,7 @@ async def head_sweep(client: BlueskyClient | None = None) -> dict:
     capped = False
     try:
         known = await store.known_dids()
-        if not known:
+        if not known or await store.follower_baseline_pending():
             # Nothing known means every page looks new, so there is no early
             # exit to find. That is the full sweep's job; don't burn 115 calls
             # here every 15 minutes.
@@ -109,7 +68,9 @@ async def head_sweep(client: BlueskyClient | None = None) -> dict:
         ):
             pages, seen = page, seen + len(actors)
             unknown = [a for a in actors if a.get("did") not in known]
-            a, r = await _record_arrivals(actors, (page - 1) * settings.page_size, backfilled=False)
+            a, r = await store.record_follower_sightings(
+                actors, (page - 1) * settings.page_size, backfilled=False,
+            )
             arrivals += a
             returns += r
             if not unknown:
@@ -122,7 +83,6 @@ async def head_sweep(client: BlueskyClient | None = None) -> dict:
                     "head sweep hit its %d-page cap with arrivals still appearing; "
                     "the full sweep will reconcile", settings.head_sweep_max_pages,
                 )
-        await _commit()
     except Exception as exc:  # noqa: BLE001 - recorded, then re-raised
         status = "failed"
         await store.finish_run(run_id, status=status, error=str(exc), api_calls=client.calls)
@@ -147,25 +107,21 @@ async def full_sweep(client: BlueskyClient | None = None) -> dict:
     """Walk the entire follower list; the only sweep allowed to mark departures."""
     owns_client = client is None
     client = client or BlueskyClient()
+    started_at = store.utcnow()
     run_id = await store.start_run("full")
-
-    first_ever = not await store.known_dids()
-    if first_ever:
-        # Day one has nothing to compare against. Everyone imported is marked
-        # backfilled and kept out of arrival stats, or the timeline opens with a
-        # 10,041-person cliff that never happened.
-        log.info("first sweep — importing the existing follower list as backfill")
-
     pages = arrivals = returns = seen = 0
     present: set[str] = set()
     status = "ok"
     completed = False
 
     try:
+        first_ever = await store.begin_follower_baseline()
+        if first_ever:
+            log.info("importing the existing follower list as backfill")
         async for page, actors in iter_followers(client, settings.actor):
             pages, seen = page, seen + len(actors)
             present.update(a["did"] for a in actors if a.get("did"))
-            a, r = await _record_arrivals(
+            a, r = await store.record_follower_sightings(
                 actors, (page - 1) * settings.page_size, backfilled=first_ever
             )
             arrivals += a
@@ -192,8 +148,10 @@ async def full_sweep(client: BlueskyClient | None = None) -> dict:
         except Exception:
             log.warning("could not refresh reported follower count", exc_info=True)
 
-        lost, status = await _apply_departures(present)
-        await _commit()
+        lost, status = await store.confirm_follower_departures(present, started_at)
+        if status == "needs_review":
+            log.error("departures exceeded the %.1f%% threshold and need review",
+                      settings.mass_departure_pct)
     except Exception as exc:  # noqa: BLE001
         await store.finish_run(
             run_id, status="failed", completed=int(completed), error=str(exc),
@@ -216,48 +174,11 @@ async def full_sweep(client: BlueskyClient | None = None) -> dict:
     }
 
 
-async def _apply_departures(present: set[str]) -> tuple[list[str], str]:
-    """Rules 3–5. Only ever called after a complete full sweep."""
-    tracked = await store.known_dids()
-    absent = sorted(tracked - present)
-    confirmed = await store.bump_missed(absent)
-
-    if not confirmed:
-        await store.set_meta("needs_review_count", "")
-        return [], "ok"
-
-    total = max(len(tracked), 1)
-    pct = len(confirmed) / total * 100
-    if pct > settings.mass_departure_pct:
-        # Halt rather than write. This is recoverable: /settings offers an
-        # "accept this sweep" override so a real mass departure — a moderation
-        # action, a bot purge — can't trip the breaker forever.
-        log.error(
-            "halting: %d departures is %.1f%% of %d followers, above the %.1f%% threshold",
-            len(confirmed), pct, total, settings.mass_departure_pct,
-        )
-        await store.set_meta("needs_review_count", str(len(confirmed)))
-        return [], "needs_review"
-
-    await store.mark_departed(confirmed, reason="unknown")
-    await store.set_meta("needs_review_count", "")
-    return confirmed, "ok"
-
-
 async def accept_pending_departures() -> int:
     """Operator override for a halted sweep (rule 5). Returns how many were applied."""
-    confirmed = await store.pending_departures()
-    if confirmed:
-        await store.mark_departed(confirmed, reason="unknown")
-    await store.set_meta("needs_review_count", "")
+    confirmed = await store.accept_follower_departures()
     run_id = await store.start_run("full")
     await store.finish_run(
-        run_id, status="overridden", completed=1, lost_followers=len(confirmed)
+        run_id, status="overridden", completed=1, lost_followers=confirmed,
     )
-    await _commit()
-    return len(confirmed)
-
-
-async def _commit() -> None:
-    db = await store._db()  # noqa: SLF001 - internal by design, single writer
-    await db.commit()
+    return confirmed

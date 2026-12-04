@@ -1,0 +1,29 @@
+#!/bin/sh
+# Run the review on a disposable SQLite copy so form actions stay on the copy.
+set -eu
+
+if [ "$#" -ne 1 ]; then
+    printf 'Usage: %s path/to/sonde-backup.db\n' "$0" >&2
+    exit 2
+fi
+
+scratch=$(mktemp -d -t sonde-prototype-review.XXXXXXXX)
+trap 'rm -rf "$scratch"' EXIT
+review_db="$scratch/sonde-review.db"
+python3 - "$1" "$review_db" <<'PY'
+from pathlib import Path
+import sqlite3
+import sys
+
+source = Path(sys.argv[1]).resolve(strict=True)
+with sqlite3.connect(source.as_uri() + "?mode=ro", uri=True) as original:
+    with sqlite3.connect(sys.argv[2]) as review:
+        original.backup(review)
+PY
+
+cd "$(dirname "$0")/.."
+port=${SONDE_REVIEW_PORT:-8091}
+printf 'Review the prototypes at http://127.0.0.1:%s/prototypes\n' "$port"
+DB_PATH="$review_db" WEB_HOST=127.0.0.1 WEB_PORT="$port" ENABLE_FOLLOW_WRITE=false \
+    BLUESKY_APP_PASSWORD= SONDE_API_TOKENS= SMTP_HOST= GITHUB_TOKEN= \
+    uv run --no-sync sonde

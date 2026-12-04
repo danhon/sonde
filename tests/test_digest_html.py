@@ -6,6 +6,8 @@ happened". These tests are about those three, and about the parts of the email
 that must not change — the plain text and the subject.
 """
 
+import re
+
 import pytest
 
 from sonde.notify import digest as dg
@@ -54,6 +56,19 @@ def test_a_person_with_a_picture_gets_a_cid_reference():
 def test_a_verified_person_gets_the_blue_check():
     d = a_digest(arrivals=[person("did:plc:a", verified_status="valid")])
     assert f"cid:{h.CHECK_CID}" in dg.render_html(d)
+
+
+def test_verified_badges_in_post_cards_stay_small_without_image_attributes():
+    d = a_digest(notable_interactions=[
+        person("did:plc:a", verified_status="valid", kind="like",
+               subject="at://did:plc:me/app.bsky.feed.post/x",
+               occurred_at="2026-11-27T09:00:00.000Z"),
+    ])
+    html = dg.build_message(d).get_body(("html",)).get_content()
+    badge = re.search(r'<img src="cid:check@sonde"[^>]*>', html).group()
+    style = re.search(r' style="([^"]*)"', badge).group(1)
+    properties = dict(rule.split(":", 1) for rule in style.split(";") if rule)
+    assert (properties.get("width"), properties.get("height")) == ("14px", "14px")
 
 
 def test_problems_come_first_and_cannot_inject_markup():

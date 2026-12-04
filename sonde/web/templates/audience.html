@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% from "_sort.html" import who with context %}
+{% block title %}Audience segments — sonde{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-baseline justify-between gap-3 border-b border-slate-300 pb-3">
+  <h1 class="font-mono text-xs font-semibold uppercase tracking-widest text-red-800">Audience segments</h1>
+  <a href="/followers" class="font-mono text-xs text-red-800 hover:underline">All followers</a>
+</div>
+<div class="mt-4 flex flex-wrap items-baseline gap-3 text-sm">
+  <a href="/audience" class="font-mono text-xs text-red-800 hover:underline">New segment</a>
+  {% for segment in segments %}
+  <a href="/audience?saved={{ segment.id }}" class="max-w-xs break-words border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:text-red-800"
+     {% if selected and segment.id == selected.id %}aria-current="page"{% endif %}>{{ segment.name }}</a>
+  {% endfor %}
+</div>
+{% if selected %}
+<p class="mt-4 break-words text-lg font-semibold">{{ selected.name }}</p>
+{% if changed %}<p class="text-xs text-slate-500">Showing edits to the saved filters.</p>{% endif %}
+{% endif %}
+<form method="get" action="/audience" class="mt-4 flex flex-wrap items-end gap-3">
+  {% if selected %}<input type="hidden" name="saved" value="{{ selected.id }}">{% endif %}
+  <label class="flex w-56 flex-col gap-1 text-xs text-slate-600">
+    Search
+    <input type="search" name="q" maxlength="120" value="{{ filters.q }}" placeholder="Handle, name, or bio"
+           class="border border-slate-300 px-2 py-1 text-sm text-slate-900">
+  </label>
+  <label class="flex flex-col gap-1 text-xs text-slate-600">
+    Circle
+    <select name="circle" class="w-44 border border-slate-300 px-2 py-1 text-sm text-slate-900">
+      <option value="">Any circle</option>
+      {% if circle_unavailable %}<option value="{{ filters.circle }}" selected>Unavailable circle</option>{% endif %}
+      {% for circle in circles %}
+      <option value="{{ circle.slug }}" {% if filters.circle == circle.slug %}selected{% endif %}>{{ circle.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% for label, key, options in [
+    ('Follower status', 'state', [('current', 'Current'), ('former', 'Former'), ('all', 'Both')]),
+    ('Verified', 'verified', [('', 'Any'), ('yes', 'Yes'), ('no', 'No')]),
+    ('Mutual', 'mutual', [('', 'Any'), ('yes', 'Yes'), ('no', 'No')]),
+    ('Captured activity', 'activity', [('', 'Any'), ('inbound', 'Inbound'), ('outbound', 'Outbound'),
+                                       ('both', 'Both directions'), ('quiet', 'No captured activity')]),
+    ('Activity window', 'days', [('7', '7 days'), ('30', '30 days'), ('90', '90 days')]),
+    ('Sort', 'order', [('influence', 'Influence'), ('followers', 'Followers'), ('handle', 'Handle'),
+                      ('recent', 'First seen')])
+  ] %}
+  <label class="flex flex-col gap-1 text-xs text-slate-600">
+    {{ label }}
+    <select name="{{ key }}" class="border border-slate-300 px-2 py-1 text-sm text-slate-900">
+      {% for value, title in options %}
+      <option value="{{ value }}" {% if filters[key] == value %}selected{% endif %}>{{ title }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endfor %}
+  <label class="flex flex-col gap-1 text-xs text-slate-600">
+    Min followers
+    <input type="number" min="0" name="min_followers" value="{{ filters.min_followers }}"
+           class="w-32 border border-slate-300 px-2 py-1 text-sm text-slate-900">
+  </label>
+  <button class="bg-slate-900 px-4 py-1.5 font-mono text-xs uppercase tracking-widest text-white hover:bg-red-800">Apply</button>
+</form>
+{% if filters.activity %}<p class="mt-2 text-xs text-slate-500">Activity uses the interactions Sonde captured. Coverage can vary by date and direction.</p>{% endif %}
+{% if circle_unavailable %}<p class="mt-2 text-sm text-red-800">This circle is archived or missing. Select another circle to find matches.</p>{% endif %}
+<div class="mt-6 flex flex-wrap items-end gap-3 border-b border-slate-300 pb-3">
+  <form method="post" action="/audience/save" class="flex flex-wrap items-end gap-2">
+    {% for key, value in filters.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    {% if selected %}
+    <input type="hidden" name="saved" value="{{ selected.id }}">
+    <input type="hidden" name="revision" value="{{ selected.revision }}">
+    {% endif %}
+    <label class="flex flex-col gap-1 text-xs text-slate-600">
+      Segment name
+      <input required name="name" maxlength="64" value="{{ selected.name if selected else '' }}"
+             class="border border-slate-300 px-2 py-1 text-sm text-slate-900">
+    </label>
+    <button class="border border-slate-300 px-3 py-1 text-sm hover:text-red-800">
+      {{ 'Update segment' if selected else 'Save segment' }}
+    </button>
+  </form>
+  {% if selected %}
+  <form method="post" action="/audience/delete">
+    <input type="hidden" name="saved" value="{{ selected.id }}">
+    <input type="hidden" name="revision" value="{{ selected.revision }}">
+    <button class="px-2 py-1 text-sm text-red-800 hover:underline">Delete segment</button>
+  </form>
+  {% endif %}
+</div>
+<p class="mt-5 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-600">
+  <strong class="text-slate-900">{{ '{:,}'.format(total) }} matches</strong>
+  <span>{{ '{:,}'.format(counts.current) }} current</span>
+  <span>{{ '{:,}'.format(total - counts.current) }} former</span>
+  <span>{{ '{:,}'.format(counts.verified) }} verified</span>
+  <span>{{ '{:,}'.format(counts.mutual) }} mutual</span>
+</p>
+{% if rows %}
+<div class="mt-3 overflow-x-auto">
+  <table class="w-full text-left text-sm">
+    <thead><tr class="border-b border-slate-300 text-xs text-slate-500">
+      <th class="py-2 pr-4" scope="col">Person</th><th class="py-2 pr-4" scope="col">Status</th>
+      <th class="py-2 pr-4" scope="col">Followers</th><th class="py-2 pr-4" scope="col">Influence</th>
+    </tr></thead>
+    <tbody>
+    {% for row in rows %}
+    <tr class="border-b border-slate-200">
+      <td class="py-2 pr-4">{{ who(row, follow=false) }}
+        {% if row.display_name %}<span class="text-xs text-slate-600">{{ row.display_name }}</span>{% endif %}
+      </td>
+      <td class="py-2 pr-4 text-slate-600">{{ 'Current' if row.is_current else 'Former' }}</td>
+      <td class="py-2 pr-4 tabular-nums">{{ '{:,}'.format(row.followers_count) if row.followers_count is not none else '—' }}</td>
+      <td class="py-2 pr-4 tabular-nums">{{ row.influence_score if row.influence_score is not none else '—' }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if pages > 1 %}
+<nav aria-label="Audience pages" class="mt-4 flex flex-wrap gap-4 text-sm">
+  {% if page > 1 %}<a href="{{ previous_url }}" class="text-red-800 hover:underline">Previous</a>{% endif %}
+  <span class="text-slate-500">Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ next_url }}" class="text-red-800 hover:underline">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% else %}<p class="mt-6 border border-dashed border-slate-300 px-4 py-6 text-sm text-slate-500">No followers match these filters.</p>{% endif %}
+{% endblock %}

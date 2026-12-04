@@ -1,0 +1,31 @@
+{% macro status(account) -%}
+<p class="font-mono text-xs {% if account.last_error and account.active %}text-red-800{% else %}text-slate-600{% endif %}">
+  {{ account.status }}
+</p>
+{% if account.last_error and account.active %}
+<p class="mt-1 break-words text-xs text-red-800">{{ account.last_error }}</p>
+{% endif %}
+<dl class="mt-2 text-xs text-slate-500">
+  <div><dt class="inline">Last collected</dt>
+    <dd class="inline">{{ account.last_sync_label or "—" }}</dd></div>
+  {% if account.last_attempt_label and account.last_attempt_label != account.last_sync_label %}
+  <div><dt class="inline">Last attempted</dt> <dd class="inline">{{ account.last_attempt_label }}</dd></div>
+  {% endif %}
+</dl>
+{%- endmacro %}
+
+{% macro pagination(result, endpoint, fragment, key) -%}
+{% if result.last > 1 %}
+<nav class="mt-3 flex flex-wrap items-center gap-4 text-xs" aria-label="{{ 'Event pages' if key == 'page' else 'Published post pages' }}">
+  {% if result.number > 1 %}
+  <a href="{{ endpoint(fragment, **{key: result.number - 1}) }}" rel="prev"
+     class="py-2 text-red-800 hover:underline">← Previous</a>
+  {% endif %}
+  <span class="font-mono text-slate-500">Page {{ result.number }} of {{ result.last }}</span>
+  {% if result.number < result.last %}
+  <a href="{{ endpoint(fragment, **{key: result.number + 1}) }}" rel="next"
+     class="py-2 text-red-800 hover:underline">Next →</a>
+  {% endif %}
+</nav>
+{% endif %}
+{%- endmacro %}

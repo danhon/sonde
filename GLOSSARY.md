@@ -1,6 +1,6 @@
 # sonde
 
-sonde watches who follows one Bluesky account, who arrives and leaves, and which of them matter, for the one person who owns that account.
+sonde tracks followers of the operator's Bluesky account and reports on interactions with the operator's bot accounts.
 
 ## Language
 
@@ -20,8 +20,14 @@ A follower the operator also follows, however that follow came about.
 The operator following a follower from inside sonde. The only thing sonde writes to Bluesky.
 
 **Operator**:
-The one Bluesky account sonde watches and acts for, and the person who owns it.
+The person who uses Sonde to track followers of their own Bluesky account and interactions with their bot accounts.
 _Avoid_: me, owner, user
+
+**Bot account**:
+A Bluesky account the **Operator** has enrolled for its own interaction report.
+
+**Bot post**:
+A post authored by a **Bot account**, including original posts, quote posts, and replies.
 
 **Hidden**:
 A follower the operator has taken out of view, carrying a hide reason.
@@ -109,7 +115,10 @@ How much the operator and a person actually talk, from the interactions between 
 _Avoid_: closeness, engagement
 
 **Interaction**:
-A reply, quote, repost, mention or like between the operator and someone, in either direction. Following is not an interaction.
+A reply, quote, repost, mention or like between another account and either the **Operator**'s Bluesky account or a **Bot account**. Following is not an interaction.
+
+**Inbound interaction**:
+An **Interaction** directed at the **Operator**'s Bluesky account or a **Bot account** by another account.
 
 **Attention scarcity**:
 The part of a relationship earned with nothing said: someone who follows very few accounts, the operator among them. Capped so it can never outrank an actual conversation.
@@ -134,3 +143,6 @@ An email telling the operator, soon after it happens, about a notable arrival or
 
 **Digest**:
 The daily email of what happened the day before, including any alert that could not be sent.
+
+**Bot digest**:
+The combined daily email summarizing **Inbound interactions** and collection problems for the **Operator**'s **Bot accounts**. A quiet day with successful collection appears on the dashboard.

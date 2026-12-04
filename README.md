@@ -58,6 +58,20 @@ login of its own: run it behind one (Running it yourself).
 Every page carries a live activity strip showing what is running, how far
 through it is, and when the next job is due — polling every 3s while a job runs
 and every 15s when idle.
+
+### Review the prototypes
+
+Start a local review with a Sonde backup that has already collected followers,
+interactions, and affinity data.
+
+```bash
+./scripts/review-prototypes /path/to/sonde-backup.db
+```
+
+Open `http://127.0.0.1:8091/prototypes`. The review runs from a disposable
+copy. Saved segments and follow-up decisions are kept in that copy while the
+server is running. The review server has scheduling and follow writes disabled.
+
 ## Running
 
 ```bash
@@ -103,6 +117,31 @@ result; CI's `make css-check` fails when they disagree. Pages send a
 `Content-Security-Policy` of `script-src 'self'`, so behaviour goes in
 `sonde/web/static/sonde.js`, never in an inline `<script>` or `on…=`
 attribute (`sonde/web/headers.py`).
+## Bot analytics
+
+Open `/bots` to see each enrolled Bluesky account's interactions and posts
+over time. Select a day, interaction kind, or post to see the underlying
+activity. The comparison uses the median number of responses in a post's
+first 24 hours, using completed windows with coverage.
+
+Enroll accounts in the host's `.env` using their stable Bluesky DIDs and a
+dedicated app password for each account.
+
+```dotenv
+SONDE_BOT_ACCOUNTS='[{"did":"did:plc:yourbot","label":"Example Bot","password_env":"SONDE_BOT_EXAMPLE_APP_PASSWORD"}]'
+SONDE_BOT_EXAMPLE_APP_PASSWORD=your-app-password
+```
+
+An entry can set `pds` to its HTTPS Personal Data Server URL when the
+account is hosted outside `bsky.social`. Start Sonde with `--schedule` to
+collect activity. Sonde imports available history, polls every 15 minutes,
+and marks days with incomplete coverage. Removing an account from the list
+pauses its collection and keeps the report history.
+
+At 2 p.m. Pacific, Sonde sends one Bot digest for the previous Pacific
+calendar day when an enrolled account received an interaction or had a
+collection problem. It uses the existing SMTP settings.
+
 ## Configuration
 
 Copy `.env.example` to `.env` and fill it in. **Never commit `.env`.**

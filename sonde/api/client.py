@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from sonde.api.auth import authenticator
+from sonde.api.auth import Authenticator, authenticator
 from sonde.config import settings
 
 log = logging.getLogger("sonde.api")
@@ -89,8 +89,10 @@ class BlueskyClient:
         transport: httpx.AsyncBaseTransport | None = None,
         per_second: float | None = None,
         max_retries: int | None = None,
+        read_auth: Authenticator | None = None,
     ) -> None:
         self.base_url = (base_url or settings.api_base).rstrip("/")
+        self._read_auth = read_auth
         # An explicit rate gets a private limiter (tests want to run flat out);
         # everything else shares the process-wide one, so concurrent jobs add up
         # to the configured rate rather than multiplying it.
@@ -104,7 +106,7 @@ class BlueskyClient:
             timeout=settings.http_timeout_seconds,
             transport=transport,
             headers={"User-Agent": "sonde/0.1 (+https://github.com/danhon/sonde)"},
-            follow_redirects=True,
+            follow_redirects=read_auth is None,
         )
 
     async def __aenter__(self) -> "BlueskyClient":
@@ -133,6 +135,8 @@ class BlueskyClient:
         twice — a duplicate follow record is not something a user asked for. A
         failed write is reported and left for a human to repeat.
         """
+        if self._read_auth is not None:
+            raise PermissionError("This Bluesky client is configured for read access only")
         token = await authenticator.token()
         if not token:
             raise PermissionError("this needs the Bluesky app password")
@@ -153,9 +157,17 @@ class BlueskyClient:
         `authed=True` asks for an authenticated read. If no session is
         available the call silently proceeds unauthenticated — auth is an
         enhancement, so a bad credential costs viewer state, not the sweep.
+        A dedicated `read_auth` source requires its own session and PDS.
         """
         headers: dict[str, str] = {}
-        if authed:
+        if self._read_auth is not None:
+            token = await self._read_auth.token()
+            if not token:
+                raise PermissionError("Dedicated Bluesky session unavailable")
+            headers["Authorization"] = f"Bearer {token}"
+            headers["atproto-proxy"] = "did:web:api.bsky.app#bsky_appview"
+            base_url = self._read_auth.pds
+        elif authed:
             token = await authenticator.token()
             if token:
                 headers["Authorization"] = f"Bearer {token}"
@@ -171,7 +183,8 @@ class BlueskyClient:
                 if attempt >= self.max_retries:
                     raise
                 delay = min(2 ** attempt, 30)
-                log.warning("%s transport error (%s); retrying in %ss", method, exc, delay)
+                detail = type(exc).__name__ if self._read_auth is not None else exc
+                log.warning("%s transport error (%s); retrying in %ss", method, detail, delay)
                 await asyncio.sleep(delay)
                 attempt += 1
                 continue

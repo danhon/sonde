@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Prototype review — sonde{% endblock %}
+{% block content %}
+<header class="border-b border-slate-300 pb-3">
+  <h1 class="font-mono text-xs font-semibold uppercase tracking-widest text-red-800">Prototype review</h1>
+</header>
+<div class="mt-6 grid gap-4 sm:grid-cols-2">
+  {% for url, title, question in [
+    ('/audience', 'Audience segments', 'Which recurring questions about your audience are worth saving?'),
+    ('/post-responses', 'Post responses', 'Which posts reached the widest group of people or drew the most replies?'),
+    ('/follow-ups', 'Follow-ups', 'Which captured conversations are worth replying to or picking back up?'),
+    ('/follow-suggestions', 'Follow suggestions', 'Who do people you already follow give you good reason to look at?'),
+    ('/prototypes/arrivals', 'Arrival evidence', 'What did someone interact with shortly before Sonde detected their arrival?'),
+    ('/prototypes/history', 'Audience history', 'Who appeared, stayed, or was gone between two days?'),
+    ('/prototypes/crossovers', 'Circle crossovers', 'Where do people from otherwise separate circles pay attention to the same people?'),
+    ('/prototypes/measurement', 'Measurement audit', 'When did the sweep or the gap between counts change enough to look closer?')
+  ] %}
+  <a href="{{ url }}" class="block border border-slate-300 bg-white p-4 hover:border-red-800">
+    <h2 class="text-sm font-semibold text-red-800">{{ title }}</h2>
+    <p class="mt-1 text-sm text-slate-600">{{ question }}</p>
+  </a>
+  {% endfor %}
+</div>
+{% endblock %}

@@ -6,6 +6,8 @@ followers; a band sample reaches 14% from a third as many sources. Selectivity
 moved onto the hit weight instead.
 """
 
+import sqlite3
+
 import httpx
 import pytest
 
@@ -144,6 +146,33 @@ async def test_hits_accumulate_weighted_across_sources():
 
     detail = await store.follower_detail("did:plc:popular")
     assert detail["affinity_sampled"] == pytest.approx(1.1, abs=0.01)
+
+
+async def test_failed_sample_edge_write_keeps_last_published_scores_and_edges():
+    await add_follower("did:plc:old")
+    await add_follower("did:plc:new")
+    await add_source("did:plc:src", 150, ["did:plc:old"])
+    async with index_client() as client:
+        await affinity.build_index(client)
+    db = await store.connect()
+    await db.executescript("""
+        CREATE TRIGGER reject_sample_edge BEFORE INSERT ON affinity_edges
+        WHEN NEW.did = 'did:plc:new'
+        BEGIN SELECT RAISE(ABORT, 'injected edge write failure'); END;
+    """)
+    SOURCES["did:plc:src"] = ["did:plc:new"]
+
+    async with index_client() as client:
+        with pytest.raises(sqlite3.IntegrityError, match="injected edge write failure"):
+            await affinity.build_index(client)
+    await store.close()
+    await store.connect()
+
+    old = await store.follower_detail("did:plc:old")
+    new = await store.follower_detail("did:plc:new")
+    assert (old["affinity_sampled"], new["affinity_sampled"]) == (1, 0)
+    assert (await store.shared_connections("did:plc:old"))["total"] == 1
+    assert (await store.shared_connections("did:plc:new"))["total"] == 0
 
 
 async def test_zero_is_recorded_as_measured_not_missing():

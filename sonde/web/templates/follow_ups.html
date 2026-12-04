@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% from "_sort.html" import qs, who with context %}
+
+{% set section_labels = {'reply': 'Reply', 'reconnect': 'Reconnect'} %}
+
+{% macro items(rows) %}
+<ul class="mt-3 divide-y divide-slate-200 border-y border-slate-200">
+  {% for row in rows %}
+  <li class="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+    <div class="min-w-0">
+      {{ who(row, follow=false) }}
+      {% if row.display_name %}<p class="mt-1 break-words text-sm text-slate-700">{{ row.display_name }}</p>{% endif %}
+      <p class="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-slate-500">
+        {% if row.state != 'open' %}
+          <span>{{ section_labels[row.kind] }} · {% if row.state == 'done' %}Done{% else %}Snoozed until
+            <time datetime="{{ row.snoozed_until }}" title="{{ row.snoozed_until }}">{{ row.resume_date }} UTC</time>{% endif %}</span>
+        {% endif %}
+        <span>{{ 'Inbound reply' if row.kind == 'reply' else 'Last captured reply' }}
+          <time datetime="{{ row.observed_date }}">{{ row.observed_date }}</time></span>
+        {% if row.post_url %}
+        <a href="{{ row.post_url }}" class="text-red-800 underline">
+          {% if row.kind == 'reply' %}Open reply{% else %}Open exchange{% endif %}</a>
+        {% elif row.thread_url %}
+        <a href="{{ row.thread_url }}" class="text-red-800 underline">Open thread</a>
+        {% endif %}
+        {% if row.kind == 'reconnect' and row.conversation_date != row.observed_date %}
+        <span>Exchange on <time datetime="{{ row.conversation_date }}">{{ row.conversation_date }}</time></span>
+        {% endif %}
+      </p>
+    </div>
+    <form action="/follow-ups/state{{ qs(base) }}" method="post" class="flex shrink-0 flex-wrap gap-2">
+      <input type="hidden" name="kind" value="{{ row.kind }}">
+      <input type="hidden" name="evidence_id" value="{{ row.evidence_id }}">
+      <input type="hidden" name="revision" value="{{ row.revision }}">
+      {% if row.state == 'open' %}
+      <button type="submit" name="action" value="snooze"
+              class="border border-slate-300 px-3 py-2 font-mono text-xs text-slate-600 hover:text-red-800">Snooze {{ snooze_days }} days</button>
+      <button type="submit" name="action" value="done"
+              class="border border-slate-300 px-3 py-2 font-mono text-xs text-red-800 hover:border-red-800">Done</button>
+      {% else %}
+      <button type="submit" name="action" value="restore"
+              class="border border-slate-300 px-3 py-2 font-mono text-xs text-red-800 hover:border-red-800">Restore</button>
+      {% endif %}
+    </form>
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro pagination(section, anchor, label) %}
+{% if section.last_page > 1 %}
+<nav aria-label="{{ label }} pages" class="mt-3 flex flex-wrap gap-4 font-mono text-xs">
+  {% if section.page > 1 %}
+  <a class="text-red-800 hover:underline" href="{{ qs(base, {section.page_key: section.page - 1}) }}#{{ anchor }}">← Previous</a>
+  {% endif %}
+  <span class="text-slate-500">Page {{ section.page }} of {{ section.last_page }}</span>
+  {% if section.page < section.last_page %}
+  <a class="text-red-800 hover:underline" href="{{ qs(base, {section.page_key: section.page + 1}) }}#{{ anchor }}">Next →</a>
+  {% endif %}
+</nav>
+{% endif %}
+{% endmacro %}
+
+{% block title %}Follow-ups — sonde{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-baseline gap-4 border-b border-slate-300 pb-3">
+  <h1 class="font-mono text-xs font-semibold uppercase tracking-widest text-red-800">Follow-ups</h1>
+  <a href="/relationships" class="ml-auto font-mono text-xs text-red-800 hover:underline">Relationships →</a>
+</div>
+<p class="mt-4 max-w-2xl text-sm text-slate-600">
+  Sonde’s captured reply history can be incomplete. Each queue shows the latest available suggestion per person. Dates are in UTC.
+</p>
+
+<section id="reply" class="mt-8">
+  <h2 class="font-mono text-xs font-semibold uppercase tracking-widest text-red-800">Reply <span class="text-slate-500">{{ sections.reply.count }}</span></h2>
+  <p class="mt-2 max-w-2xl text-sm text-slate-600">
+    Inbound replies from the last {{ recent_days }} days with no later reply Sonde captured from you to the same person in the same thread.
+  </p>
+  {% if sections.reply.rows %}{{ items(sections.reply.rows) }}
+  {% else %}<p class="mt-3 text-sm text-slate-500">No replies to review.</p>{% endif %}
+  {{ pagination(sections.reply, 'reply', 'Reply') }}
+</section>
+
+<section id="reconnect" class="mt-8">
+  <h2 class="font-mono text-xs font-semibold uppercase tracking-widest text-red-800">Reconnect <span class="text-slate-500">{{ sections.reconnect.count }}</span></h2>
+  <p class="mt-2 max-w-2xl text-sm text-slate-600">
+    People you exchanged replies with in the same thread within {{ history_days }} days, with no replies captured between you in the last {{ recent_days }} days.
+  </p>
+  {% if sections.reconnect.rows %}{{ items(sections.reconnect.rows) }}
+  {% else %}<p class="mt-3 text-sm text-slate-500">No dormant conversations to review.</p>{% endif %}
+  {{ pagination(sections.reconnect, 'reconnect', 'Reconnect') }}
+</section>
+
+<section id="deferred" class="mt-8">
+  <details{% if base.deferred_page %} open{% endif %}>
+    <summary class="cursor-pointer font-mono text-xs font-semibold uppercase tracking-widest text-red-800">
+      Snoozed and done <span class="text-slate-500">{{ sections.deferred.count }}</span>
+    </summary>
+    {% if sections.deferred.rows %}{{ items(sections.deferred.rows) }}
+    {% else %}<p class="mt-3 text-sm text-slate-500">No snoozed or completed items still in range.</p>{% endif %}
+    {{ pagination(sections.deferred, 'deferred', 'Snoozed and done') }}
+  </details>
+</section>
+{% endblock %}

@@ -1,0 +1,203 @@
+{% extends "base.html" %}
+{% from "_bot_analytics.html" import pagination, status %}
+{% block title %}{{ account.label }} · Bot analytics — sonde{% endblock %}
+{% block content %}
+<a href="/bots" class="font-mono text-xs text-red-800 hover:underline">← Bot analytics</a>
+<header class="mt-3 grid gap-4 border-b border-slate-300 pb-4 sm:grid-cols-2">
+  <div class="min-w-0">
+    <h1 class="break-words text-2xl font-semibold tracking-tight">{{ account.label }}</h1>
+    <a href="{{ account.profile_url }}" class="mt-1 inline-block break-words font-mono text-xs text-red-800 hover:underline">
+      {{ '@' ~ account.handle if account.handle else 'Bluesky profile' }} ↗
+    </a>
+  </div>
+  <div class="min-w-0 sm:text-right">{{ status(account) }}</div>
+</header>
+
+<section class="mt-5" aria-labelledby="period">
+  <h2 id="period" class="font-mono text-xs font-semibold uppercase tracking-widest text-red-800">
+    {{ days[0].strftime('%b %d') }} – {{ days[-1].strftime('%b %d, %Y') }} Pacific
+  </h2>
+  <dl class="mt-3 grid grid-cols-2 gap-px border border-slate-300 bg-slate-300 sm:grid-cols-4">
+    {% for label, value in [('Captured interactions', "{:,}".format(counts.values()|sum)),
+                            ('Distinct actors', "{:,}".format(actors)), ('Captured posts', "{:,}".format(post_count)),
+                            ('Median responses per post', "{:,g}".format(median_responses) if median_responses is not none else "—")] %}
+    <div class="min-w-0 bg-white px-3 py-4 sm:px-5">
+      <dt class="font-mono text-[10px] uppercase tracking-widest text-slate-500">{{ label }}</dt>
+      <dd class="mt-1 font-mono text-2xl font-semibold tabular-nums">{{ value }}</dd>
+      {% if loop.last %}
+      <dd class="mt-1 text-xs text-slate-500">
+        First 24 hours, {{ "{:,}".format(median_posts) }} covered {{ "window" if median_posts == 1 else "windows" }}
+        {% if post_kind %}· {{ post_kinds[post_kind] }}{% endif %}
+      </dd>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </dl>
+</section>
+
+<section class="mt-6" aria-labelledby="inbound">
+  <h2 id="inbound" class="border-b border-slate-300 pb-2 font-mono text-xs font-semibold uppercase tracking-widest text-red-800">
+    Daily inbound activity
+  </h2>
+  <div class="relative mt-3 overflow-x-auto">
+    <table class="w-full bg-white text-center text-xs">
+      <thead>
+        <tr class="border-b border-slate-300 font-mono text-slate-600">
+          <th scope="col" class="px-2 py-2 text-left">Pacific day</th>
+          {% for d in days %}
+          <th scope="col" class="whitespace-nowrap px-2 py-2">
+            <a href="{{ link('captured-events', day=d, kind=none, post=none) }}"
+               class="py-2 hover:text-red-800 {% if day == d %}text-red-800 underline{% endif %}"
+               {% if day == d %}aria-current="date"{% endif %}>
+              <time datetime="{{ d }}">{{ d.month }}/{{ d.day }}</time>
+            </a>
+          </th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for k, label in kinds.items() %}
+        {% set peak = series[k]|max %}
+        <tr class="border-b border-slate-200">
+          <th scope="row" class="whitespace-nowrap px-2 text-left">
+            <a href="{{ link('captured-events', kind=k, post=none) }}" class="py-2 text-red-800 hover:underline">{{ label }}</a>
+          </th>
+          {% for value in series[k] %}
+          {% set index = loop.index0 %}
+          {% set date = days[index] %}
+          {% set state = daily_coverage.interactions[index] %}
+          <td class="{% if day == date %}bg-red-50{% endif %}">
+            <a href="{{ link('captured-events', day=date, kind=k, post=none) }}"
+               class="flex min-h-[36px] flex-col items-center justify-end px-2 py-1 font-mono tabular-nums hover:text-red-800 hover:underline"
+               aria-label="{{ date.isoformat() }}, {{ value if value or state == 'Covered' else 'no recorded' }} {{ label|lower }}, {{ state|lower }} coverage">
+              {% if value %}
+              <span aria-hidden="true" class="block w-2 bg-red-800" style="height:{{ 2 + (value * 20 / peak)|round|int }}px"></span>
+              {% endif %}
+              {{ value if value or state == 'Covered' else '—' }}
+            </a>
+          </td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+        {% for stream, label in streams.items() %}
+        <tr class="border-b border-slate-200">
+          <th scope="row" class="whitespace-nowrap px-2 py-2 text-left text-slate-600">{{ label }}</th>
+          {% for state in daily_coverage[stream] %}
+          <td class="py-2 font-mono {% if state == 'Covered' %}bg-emerald-50 text-emerald-700{% elif state == 'Partial' %}bg-slate-100 text-slate-600{% else %}text-slate-500{% endif %}">
+            <span title="{{ days[loop.index0] }} · {{ state }}">
+              <span class="sr-only">{{ state }}</span>
+              <span aria-hidden="true">{{ {'Covered': '✓', 'Partial': '◐', 'Unknown': '—'}[state] }}</span>
+            </span>
+          </td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="mt-2 text-xs text-slate-500">Bars scale within each kind. Coverage by day: ✓ covered · ◐ partial · — unknown.</p>
+  <dl class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+    {% for stream, label in streams.items() %}
+    <div>
+      <dt class="inline">{{ label }} begins</dt>
+      <dd class="inline font-mono">{{ coverage_since[stream] or "—" }}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+</section>
+
+<section class="mt-8" aria-labelledby="captured-events">
+  <div class="flex flex-wrap items-baseline gap-3 border-b border-slate-300 pb-2">
+    <h2 id="captured-events" class="font-mono text-xs font-semibold uppercase tracking-widest text-red-800">Captured events</h2>
+    <p class="text-xs text-slate-500">{{ "{:,}".format(event_page.total) }} found{% if day %} · {{ day.strftime('%b %d, %Y') }} Pacific{% endif %}</p>
+  </div>
+  {% if selected_post %}
+  <div class="mt-3 flex flex-wrap items-baseline gap-2 text-sm">
+    <p class="min-w-0 break-words text-slate-600">
+      Responses to <strong>{{ selected_post.text|default('', true)|truncate(120) or 'selected post' }}</strong>
+    </p>
+    <a href="{{ link('captured-events', post=none) }}" class="text-xs text-red-800 hover:underline">Clear post</a>
+  </div>
+  {% endif %}
+  <nav class="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs" aria-label="Interaction kind">
+    {% for k, label in [(none, 'All kinds')] + kinds.items()|list %}
+    <a href="{{ link('captured-events', kind=k) }}"
+       class="py-1 {% if kind == k %}text-red-800 underline{% else %}text-slate-600 hover:text-red-800{% endif %}"
+       {% if kind == k %}aria-current="true"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  <form method="get" action="{{ account.path }}#captured-events" class="mt-2 flex flex-wrap items-center gap-2 text-xs">
+    {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
+    {% if post_kind %}<input type="hidden" name="post_kind" value="{{ post_kind }}">{% endif %}
+    {% if selected_post %}<input type="hidden" name="post" value="{{ selected_post.uri }}">{% endif %}
+    <label for="day" class="text-slate-600">Pacific day</label>
+    <input id="day" name="day" type="date" value="{{ day or '' }}" max="{{ today }}" required
+           class="border border-slate-300 bg-white px-2 py-1 font-mono">
+    <button class="border border-slate-300 bg-white px-2 py-1 text-red-800 hover:underline">Show day</button>
+    {% if day %}
+    <a href="{{ link('captured-events', day=none) }}" class="py-2 text-red-800 hover:underline">Clear day</a>
+    {% endif %}
+  </form>
+  {% if event_page.rows %}
+  <ul class="mt-3 divide-y divide-slate-200 border-t border-slate-200">
+    {% for event in event_page.rows %}
+    <li class="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-3 text-sm">
+      <a href="{{ event.actor_url }}" class="min-w-0 break-words font-semibold text-red-800 hover:underline">
+        {{ event.display_name or event.handle or event.actor_did }}
+      </a>
+      {% if event.verified_status == 'valid' or event.trusted_verifier_status == 'valid' %}
+      <span class="text-sky-700" title="Verified">✓</span>
+      {% endif %}
+      <span class="text-slate-600">{{ {'like': 'Liked', 'repost': 'Reposted', 'quote': 'Quoted', 'reply': 'Replied', 'mention': 'Mentioned'}[event.kind] }}</span>
+      <time datetime="{{ event.occurred_at }}" class="font-mono text-xs text-slate-500">{{ event.time }}</time>
+      {% if event.event_url %}
+      <a href="{{ event.event_url }}" class="text-xs text-red-800 hover:underline">View on Bluesky ↗</a>
+      {% elif event.subject_url %}
+      <a href="{{ event.subject_url }}" class="text-xs text-red-800 hover:underline">View target post on Bluesky ↗</a>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {{ pagination(event_page, link, 'captured-events', 'page') }}
+  {% else %}
+  <p class="mt-4 text-sm text-slate-600">No captured events match this view.</p>
+  {% endif %}
+</section>
+
+<section class="mt-8" aria-labelledby="published-posts">
+  <div class="flex flex-wrap items-baseline gap-3 border-b border-slate-300 pb-2">
+    <h2 id="published-posts" class="font-mono text-xs font-semibold uppercase tracking-widest text-red-800">Published posts</h2>
+    <p class="text-xs text-slate-500">{{ "{:,}".format(publication_page.total) }} found{% if day %} · {{ day.strftime('%b %d, %Y') }} Pacific{% endif %}</p>
+  </div>
+  <nav class="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs" aria-label="Published post kind">
+    {% for k, label in [(none, 'All posts')] + post_kinds.items()|list %}
+    <a href="{{ link('published-posts', post_kind=k) }}"
+       class="py-1 {% if post_kind == k %}text-red-800 underline{% else %}text-slate-600 hover:text-red-800{% endif %}"
+       {% if post_kind == k %}aria-current="true"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  {% if publication_page.rows %}
+  <ul class="mt-3 divide-y divide-slate-200 border-t border-slate-200">
+    {% for post in publication_page.rows %}
+    <li class="py-3">
+      <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-slate-600">
+        <time datetime="{{ post.published_at }}" class="font-mono">{{ post.time }}</time>
+        <span>{{ {'original': 'Original post', 'quote': 'Quote post', 'reply': 'Reply'}[post.kind] }}</span>
+      </div>
+      <p class="mt-1 whitespace-pre-line break-words text-sm">{{ post.text or 'Post without text' }}</p>
+      <div class="mt-1 flex flex-wrap gap-3 text-xs">
+        <a href="{{ link('captured-events', day=none, kind=none, post=post.uri) }}"
+           class="py-1 text-red-800 hover:underline">Captured responses →</a>
+        {% if post.url %}
+        <a href="{{ post.url }}" class="py-1 text-red-800 hover:underline">View on Bluesky ↗</a>
+        {% endif %}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {{ pagination(publication_page, link, 'published-posts', 'post_page') }}
+  {% else %}
+  <p class="mt-4 text-sm text-slate-600">No published posts match this view.</p>
+  {% endif %}
+</section>
+{% endblock %}
