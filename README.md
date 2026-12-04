@@ -52,7 +52,7 @@ login of its own: run it behind one (Running it yourself).
 | `/verified` | The 147, grouped by issuing verifier |
 | `/changes` | Arrival/departure timeline |
 | `/post-responses` | Rank your posts, see captured response trends, and open a post to filter and sort its responders |
-| `/api/status` | Live job progress, next scheduled runs, last-sync age (polled by the nav strip) |
+| `/api/status` | First follower import state, live job progress, next scheduled runs and last-sync age (polled by the nav strip) |
 | `/api/v1/*` | Machine-readable JSON for other programs — token, not Authelia. See [API.md](API.md) |
 | `/healthz` | Unauthenticated liveness probe — also reports running jobs and scheduler state |
 
@@ -106,9 +106,9 @@ uv run sonde --alerts         # email any verified arrivals not yet alerted
 uv run sonde --schedule       # web UI + scheduler (production mode)
 ```
 
-A cold start needs `--once` before anything else: the head sweep deliberately
-no-ops without a baseline, since with nothing known every page looks new and it
-would walk all 115 pages every 15 minutes.
+`--schedule` starts the first full sweep automatically. For a manual run with
+the scheduler off, use `--once` to import the starting follower list. A head
+sweep needs that baseline before it can look for new followers.
 
 Logs go to stdout as text, and to `app.log` in the log folder as JSON
 lines. A request's line carries its
@@ -171,8 +171,8 @@ Copy `.env.example` to `.env` and fill it in. **Never commit `.env`.**
 # The hostname sonde's emails link to
 SERVICE_HOST=sonde.example.com
 
-# Whose followers to track — handle or DID
-BLUESKY_ACTOR=danhon.com
+# Required. Enter the Bluesky handle (without @) or DID whose followers to track.
+BLUESKY_ACTOR=
 
 # Bluesky API
 BLUESKY_API_BASE=https://public.api.bsky.app
@@ -191,9 +191,8 @@ LARGE_ACCOUNT_FOLLOWERS=10000      # more than this counts as notable, verified 
 # false = show them, marked "private". true = count them, withhold from tables/exports.
 RESPECT_NO_UNAUTHENTICATED=false
 
-# Optional — only for tier-3 enrichment and list writing. Leave blank to run fully
-# unauthenticated. Use an app password from bsky.app/settings/app-passwords,
-# never your account password.
+# Optional app password for notifications, exact affinity and follow-back.
+# Use an app password from bsky.app/settings/app-passwords.
 BLUESKY_APP_PASSWORD=
 ENABLE_TIER3=false
 TIER3_TOP_N=500
@@ -218,32 +217,98 @@ TZ=America/Los_Angeles
 ```
 ## Running it yourself
 
-sonde is MIT-licensed ([LICENSE](LICENSE)). It needs Docker, and nothing else
-of the setup it was built on:
+Sonde is MIT-licensed ([LICENSE](LICENSE)). Install Git, Make and Docker with
+the Compose plugin. On Linux, install your distribution's `acl` package and
+use a filesystem that supports ACLs. `make run`
+uses `setfacl` to give the container's user (UID 10001) access to the backup and
+log directories.
+
+Choose a release tag or full commit SHA. The commands below pin the current
+checkout and print its full SHA so you can use it again on another machine.
 
 ```bash
-git clone https://github.com/danhon/sonde.git && cd sonde
+git clone https://github.com/danhon/sonde.git
+cd sonde
+SONDE_REVISION=$(git rev-parse HEAD)  # or set this to a release tag or full commit SHA
+git switch --detach "$SONDE_REVISION"
+git rev-parse HEAD
 cp .env.example .env
-$EDITOR .env          # BLUESKY_ACTOR at least: whose followers to track
-make run              # docker compose up --build, on http://127.0.0.1:8090
-docker compose exec app sonde --once   # the first full sweep, then it runs itself
+${EDITOR:-vi} .env
 ```
 
-`compose.yml` is the service: the image, `.env`, its data volume, and the
-snapshot and log folders (`./backups`, `./logs` by default;
-`BACKUP_HOST_DIR` and `SONDE_LOG_DIR` move them). `compose.override.yml`
-publishes the port on 127.0.0.1 only, and docker compose reads it only when
-`COMPOSE_FILE` isn't set.
+Set `BLUESKY_ACTOR` to the Bluesky handle (without `@`) or DID you want to
+track. The public follower import needs only that setting. Leave the app
+password, API tokens and SMTP settings blank for this setup.
 
-**It has no login of its own.** Anyone who can reach the port can use it,
-follow and unfollow included, so put it behind something that signs people in
-before you expose it beyond your machine. The `/api/v1` paths are the
-exception: they want a bearer token (`SONDE_API_TOKENS`, [API.md](API.md)),
-and a proxy in front should let them through without the sign-in, but only
-from where you trust.
+```bash
+make run
+```
 
-The author's own deployment (its proxy routes, sign-in, limits and backups)
-lives outside this repo.
+Open [Sonde on this machine](http://127.0.0.1:8090). The scheduler starts the
+first follower import automatically. The activity strip says **Importing
+followers** and shows the pages fetched and followers seen as they come in.
+When it finishes, refresh the dashboard, check that the **full** sweep in
+**Recent sweeps** says `ok`, and open **Followers** to see the imported rows.
+Docker's `healthy` status means the web server responds. The successful full
+sweep marks import readiness, including for an account with zero followers.
+
+If the first import fails, check **Settings → Recent runs** and the service logs
+for the error. To correct a misconfigured handle or DID, stop Sonde, edit
+`.env`, and run `make run` again. For a temporary error, retry from
+**Settings → Full sweep**.
+
+```bash
+docker compose -p sonde-local -f compose.yml -f compose.override.yml logs --tail=100 app
+```
+
+### Stop and restart
+
+Press Ctrl+C in the terminal running Sonde, or stop it from another terminal
+in the checkout. Start it again with `make run`. You can also start the existing
+container in the background with `start`. Use `make run` after editing `.env`
+to apply the new settings. The named volume retains the database across stops
+and restarts.
+
+```bash
+docker compose -p sonde-local -f compose.yml -f compose.override.yml stop app
+docker compose -p sonde-local -f compose.yml -f compose.override.yml start app
+```
+
+### Test backup recovery
+
+After the first full sweep succeeds, create a snapshot and note the filename
+printed by `sonde --backup`. Sonde stores its dated snapshots in `./backups`.
+
+```bash
+docker compose -p sonde-local -f compose.yml -f compose.override.yml exec app sonde --backup
+```
+
+Substitute the printed filename for `sonde-YYYY-MM-DD.db` and use the same
+handle or DID you set in `.env`. The recovery container reads the snapshot
+from the backup folder and runs with its own database and the scheduler off.
+
+```bash
+docker run --rm --publish 127.0.0.1:8091:8090 \
+  --mount "type=bind,source=$PWD/backups,target=/restore,readonly" \
+  --env BLUESKY_ACTOR=your-handle.bsky.social \
+  --env DB_PATH=/tmp/sonde-restore.db --env ENABLE_FOLLOW_WRITE=false \
+  sonde-local-app sh -c 'cp "/restore/$1" "$DB_PATH" && exec sonde' sh sonde-YYYY-MM-DD.db
+```
+
+Open [the restored follower list](http://127.0.0.1:8091/followers) and check the
+tracked account and a few follower rows against the running install. Press
+Ctrl+C to remove the temporary container.
+
+### Remote access
+
+The local setup publishes Sonde only on `127.0.0.1:8090`. Before making it
+accessible remotely, require sign-in at an HTTPS reverse proxy for all web UI
+routes, including `/api/status`. Keep the Sonde port private so that visitors
+must go through the proxy. Sonde relies on the proxy for sign-in.
+
+Leave `SONDE_API_TOKENS` unset or empty and block `/api/v1` at the proxy unless
+a machine client needs it. For a machine client, configure a bearer token and
+limit the proxy's sign-in bypass to `/api/v1` and its subpaths. See [API.md](API.md).
 
 ## Evals
 

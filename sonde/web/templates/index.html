@@ -44,11 +44,15 @@
 
 {% if stats.empty %}
 <div class="mt-10 border border-dashed border-slate-400 px-6 py-12 text-center">
-  <p class="font-mono text-sm uppercase tracking-widest text-slate-500">No data yet</p>
-  <p class="mx-auto mt-3 max-w-md text-sm text-slate-600">
-    Nothing has been swept. Run <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs">uv run sonde --once</code>
-    to pull the follower list for the first time.
+  <p class="font-mono text-sm uppercase tracking-widest text-slate-500">
+    {{ 'No followers found' if baseline_ready else 'No data yet' }}
   </p>
+  {% if not baseline_ready %}
+  <p class="mx-auto mt-3 max-w-md text-sm text-slate-600">
+    Follow the first import in the activity strip. Refresh this page when it completes.
+    You can start or retry a full sweep in <a href="/settings" class="text-red-800 hover:underline">Settings</a>.
+  </p>
+  {% endif %}
 </div>
 {% endif %}
 

@@ -389,11 +389,16 @@ def create_app() -> FastAPI:
                     })
             upcoming.sort(key=lambda j: j["in_seconds"])
 
+        initial_import = await store.initial_follower_import_status()
+        running = registry.snapshot()
+        if initial_import != "complete" and any(job["kind"] == "full" for job in running):
+            initial_import = "running"
         return JSONResponse({
-            "running": registry.snapshot(),
+            "running": running,
             "scheduled": upcoming,
             "scheduler": scheduler is not None and scheduler.running,
             "last_sync_age_seconds": await store.last_sync_age_seconds(),
+            "initial_import": initial_import,
         })
 
     @app.get("/", response_class=HTMLResponse)
@@ -402,6 +407,7 @@ def create_app() -> FastAPI:
 
         from sonde import charts
 
+        baseline_ready = await store.follower_baseline_ready()
         stats = await store.dashboard_stats()
         # Arrivals, not account-creation cohorts: the homepage answers "what
         # happened lately". The full creation history lives on /followers, where
@@ -411,6 +417,7 @@ def create_app() -> FastAPI:
             request=request, name="index.html",
             context={
                 "stats": stats, "settings": settings,
+                "baseline_ready": baseline_ready,
                 "arrivals": arrivals,
                 # Operational faults belong on the page you land on, not buried
                 # on /settings where nobody was looking when the backup broke.

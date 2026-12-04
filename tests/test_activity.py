@@ -12,8 +12,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from sonde.db import store
-from sonde.jobs import JobRegistry
+from sonde.jobs import JobRegistry, registry
+from sonde import scheduler
 from sonde.web.app import create_app
+from tests.fakes import actor
 
 
 @pytest.fixture(autouse=True)
@@ -192,6 +194,73 @@ def test_status_endpoint_reports_idle(client):
     assert body["scheduler"] is False
     assert "last_sync_age_seconds" in body
     assert body["scheduled"] == []
+    assert body["initial_import"] == "pending"
+
+
+async def test_first_import_reports_active_and_failed_instead_of_idle(client):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def import_followers():
+        run_id = await store.start_run("full")
+        await store.begin_follower_baseline()
+        await store.record_follower_sightings([actor("did:plc:partial")], 0, backfilled=True)
+        started.set()
+        await release.wait()
+        await store.finish_run(run_id, status="failed", error="private diagnostic")
+        head_id = await store.start_run("head")
+        await store.finish_run(head_id, status="ok", completed=1)
+
+    task = registry.spawn("full", import_followers)
+    await started.wait()
+    try:
+        assert client.get("/api/status").json()["initial_import"] == "running"
+    finally:
+        release.set()
+        await task
+
+    response = client.get("/api/status")
+    assert response.json()["initial_import"] == "failed"
+    assert "private diagnostic" not in response.text
+
+
+@pytest.mark.parametrize("baseline,expected", [("partial", "full"), ("legacy", "head"),
+                                               ("empty-complete", "head")])
+async def test_startup_uses_baseline_state(baseline, expected, monkeypatch):
+    if baseline == "partial":
+        await store.start_run("full")
+        await store.begin_follower_baseline()
+    if baseline != "empty-complete":
+        await store.record_follower_sightings([actor("did:plc:existing")], 0, backfilled=True)
+    else:
+        run_id = await store.start_run("full")
+        await store.finish_run(run_id, status="ok", completed=1)
+
+    first_job = asyncio.get_running_loop().create_future()
+
+    async def full():
+        first_job.set_result("full")
+
+    async def head():
+        first_job.set_result("head")
+
+    async def no_catch_up(_scheduler):
+        return []
+
+    monkeypatch.setattr(scheduler, "run_full", full)
+    monkeypatch.setattr(scheduler, "run_head", head)
+    monkeypatch.setattr(scheduler, "_catch_up", no_catch_up)
+    app = create_app()
+    scheduler.attach_scheduler(app)
+    async with app.router.lifespan_context(app):
+        assert await asyncio.wait_for(first_job, timeout=2) == expected
+
+
+async def test_complete_import_with_no_followers_has_a_ready_empty_state(client):
+    run_id = await store.start_run("full")
+    await store.finish_run(run_id, status="ok", completed=1)
+
+    assert client.get("/api/status").json()["initial_import"] == "complete"
+    assert "No followers found" in client.get("/").text
 
 
 def test_status_endpoint_leaks_no_follower_data(client):

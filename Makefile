@@ -34,15 +34,16 @@ email-preview:
 # Needs a .env (cp .env.example .env, then set BLUESKY_ACTOR). Its own compose
 # project, with only this repo's compose files, so it can't take over a
 # deployment's container on the same host. The container runs as uid 10001:
-# an ACL lets it write where setfacl works (Linux), and Docker Desktop maps
-# ownership itself, so elsewhere the folders are left as they are.
+# an ACL lets it write on Linux. Docker Desktop on macOS maps ownership.
 run:
+	@test -f .env || { echo 'Create .env from .env.example and set BLUESKY_ACTOR to a Bluesky handle or DID.' >&2; exit 1; }
 	mkdir -p backups logs
 	chmod 700 backups logs
-	setfacl -m u:10001:rwx backups logs 2>/dev/null || true
-	env -u COMPOSE_FILE \
-	COMPOSE_PROJECT_NAME=sonde-local \
+	@if [ "$$(uname -s)" = Linux ] && ! setfacl -m u:10001:rwx backups logs; then \
+		echo 'Install the Linux acl package and run Sonde from a filesystem that supports ACLs for backups and logs.' >&2; \
+		exit 1; \
+	fi
 	BACKUP_HOST_DIR=./backups SONDE_LOG_DIR=./logs \
 	GIT_SHA=$$(git rev-parse --short HEAD) \
 	BUILD_TIME=$$(date -u +%Y-%m-%dT%H:%M:%SZ) \
-	docker compose up --build
+	docker compose -p sonde-local -f compose.yml -f compose.override.yml up --build

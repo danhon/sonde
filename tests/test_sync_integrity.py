@@ -14,6 +14,7 @@ import pytest
 from sonde.api.client import BlueskyClient
 from sonde.config import settings
 from sonde.db import store
+from sonde.jobs import registry
 from sonde.sync import runner
 from tests.fakes import actor, follower_pages, routed
 
@@ -74,6 +75,25 @@ async def test_first_sweep_is_backfill_not_a_wave_of_arrivals():
     assert len((await store.known_dids())) == 50
     events = await store.recent_runs()
     assert events[0]["new_followers"] == 0
+
+
+async def test_first_sweep_reports_observed_progress_with_an_unknown_total(monkeypatch):
+    snapshots = []
+    record = store.record_follower_sightings
+
+    async def record_and_observe(*args, **kwargs):
+        snapshots.extend(registry.snapshot())
+        return await record(*args, **kwargs)
+
+    monkeypatch.setattr(store, "record_follower_sightings", record_and_observe)
+    await registry.run("full", lambda: run_full([cohort(1), cohort(1, "next")]))
+
+    progress = snapshots[1]
+    assert progress["current"] == 1
+    assert progress["unit"] == "pages"
+    assert progress["total"] is None
+    assert progress["pct"] is None
+    assert progress["detail"] == "1 follower seen"
 
 
 async def test_arrivals_after_backfill_are_real_arrivals():
