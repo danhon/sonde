@@ -26,7 +26,7 @@ async def run_alerts() -> dict:
 
 
 async def run_interaction_alerts(*, send: bool = True) -> dict:
-    """Read notifications always; email only if `send` — see _alert_after_sweep."""
+    """Check for notifications when configured. Email only when `send` is true."""
     from sonde.notify import interaction_alerts
 
     return await registry.run(
@@ -57,9 +57,8 @@ async def _alert_after_sweep() -> None:
         # Re-read: the arrival email may just have gone, and the two kinds share
         # one gate. Computing `send` once would let both out in one sweep.
         send = await _alert_due()
-    # The light notifications check always runs, then the like and repost alert
-    # (sonde#11) if it is due. The check is not gated because the digest's
-    # notable-likes section reads the rows it writes; only email is held back.
+    # For authenticated installs, the light notifications check runs even
+    # inside the email interval because its rows feed the digest.
     # Its own try: a failure here must not cost arrival alerts, nor the other
     # way round.
     try:
@@ -343,9 +342,9 @@ def attach_scheduler(app: FastAPI) -> AsyncIOScheduler:
             "scheduler started — head every %dm, full every %dh",
             settings.head_sweep_minutes, settings.full_sweep_hours,
         )
-        # An empty database is useless; seed it immediately rather than waiting
-        # up to FULL_SWEEP_HOURS for the first run.
-        if not await store.known_dids():
+        # Import immediately, including after a restart partway through. Rows
+        # from an interrupted import do not establish a complete baseline.
+        if not await store.follower_baseline_ready():
             scheduler.add_job(run_full, id="bootstrap", replace_existing=True)
         else:
             # Otherwise the app looks dead for HEAD_SWEEP_MINUTES after every

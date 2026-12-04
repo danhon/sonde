@@ -155,6 +155,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--schedule", action="store_true", help="web UI plus scheduled sweeps")
     args = parser.parse_args(argv)
 
+    if not settings.actor.strip():
+        parser.error("set BLUESKY_ACTOR in .env to a Bluesky handle or DID")
+
     _configure_logging()
 
     if args.once or args.head:

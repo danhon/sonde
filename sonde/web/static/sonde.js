@@ -27,8 +27,10 @@
   // 40-second sweep; a 3s poll when nothing is happening is just waste.
   const BUSY = 3000, IDLE = 15000;
   let timer = null;
+  let awaitingFirstImport = false;
 
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const followerProgress = (job) => `${plural(job.current, "page")} fetched · ${job.detail}`;
 
   function humanise(seconds) {
     if (seconds == null) return "";
@@ -42,9 +44,13 @@
     dot.className = "h-2 w-2 shrink-0 rounded-full bg-emerald-500";
     bar.classList.add("hidden");
     const age = status.last_sync_age_seconds;
-    text.textContent = age == null
-      ? "Idle — nothing has run yet"
-      : `Idle — last sync ${humanise(age)} ago`;
+    if (awaitingFirstImport) {
+      text.textContent = "First follower import complete. Refresh to see the latest follower data.";
+    } else {
+      text.textContent = age == null
+        ? "Idle — nothing has run yet"
+        : `Idle — last sync ${humanise(age)} ago`;
+    }
     if (!status.scheduler) {
       dot.className = "h-2 w-2 shrink-0 rounded-full bg-amber-500";
       text.textContent += " · scheduler not running";
@@ -58,6 +64,7 @@
     const parts = jobs.map((job) => {
       let label = job.kind;
       if (job.total) label += ` ${job.current}/${job.total} ${job.unit}`;
+      else if (job.kind === "full" && job.current) label += ` ${followerProgress(job)}`;
       else if (job.detail) label += ` ${job.detail}`;
       return `${label} (${humanise(job.elapsed)})`;
     });
@@ -70,6 +77,23 @@
       fill.style.width = `${slowest.pct}%`;
     } else {
       bar.classList.add("hidden");
+    }
+  }
+
+  function firstImport(state, full) {
+    awaitingFirstImport = true;
+    bar.classList.add("hidden");
+    dot.className = "h-2 w-2 shrink-0 rounded-full bg-amber-500";
+    const messages = {
+      pending: "Waiting for the first follower import",
+      running: "Importing followers",
+      failed: "First follower import failed. Check Recent runs in Settings.",
+      interrupted: "First follower import was interrupted. Retry in Settings.",
+      needs_review: "First follower import paused for review. Check Settings.",
+    };
+    text.textContent = messages[state] || messages.pending;
+    if (state === "running" && full?.current) {
+      text.textContent += ` · ${followerProgress(full)}`;
     }
   }
 
@@ -99,14 +123,17 @@
     }
 
     const jobs = status.running || [];
-    if (jobs.length) busy(jobs); else idle(status);
+    const importing = status.initial_import && status.initial_import !== "complete";
+    if (importing) firstImport(status.initial_import, jobs.find((job) => job.kind === "full"));
+    else if (jobs.length) busy(jobs);
+    else idle(status);
 
     const soonest = (status.scheduled || [])[0];
     next.textContent = soonest
       ? `next: ${soonest.id} in ${humanise(soonest.in_seconds)}`
       : "";
 
-    timer = setTimeout(poll, jobs.length ? BUSY : IDLE);
+    timer = setTimeout(poll, jobs.length || status.initial_import === "running" ? BUSY : IDLE);
   }
 
   poll();

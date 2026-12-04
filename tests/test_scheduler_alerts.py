@@ -13,8 +13,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from sonde import scheduler
+from sonde.api.auth import authenticator
 from sonde.config import settings
 from sonde.db import store
+from sonde.notify import interaction_alerts
 from tests.fakes import verified
 
 
@@ -153,3 +155,35 @@ async def test_a_broken_gate_does_not_fail_the_sweep(calls, monkeypatch):
     monkeypatch.setattr(store, "last_alert_email_at", boom)
     await scheduler._alert_after_sweep()
     assert calls == ["arrivals", "likes"]
+
+
+async def test_notifications_are_skipped_without_a_bluesky_app_password(monkeypatch):
+    monkeypatch.setitem(settings.__dict__, "enable_interaction_alerts", False)
+
+    async def unexpected_check(_client):
+        pytest.fail("an unauthenticated follower sweep tried to read notifications")
+
+    monkeypatch.setattr(interaction_alerts, "check_notifications", unexpected_check)
+
+    result = await scheduler.run_interaction_alerts()
+
+    assert result["status"] == "ok"
+    assert result["check"]["skipped"] == "Bluesky app password not configured"
+    assert await store.recent_runs() == []
+
+
+async def test_configured_notification_failures_are_still_reported(monkeypatch):
+    monkeypatch.setitem(settings.__dict__, "enable_interaction_alerts", False)
+    monkeypatch.setattr(authenticator, "identifier", "example.bsky.social")
+    monkeypatch.setattr(authenticator, "password", "fake-app-password")
+    monkeypatch.setattr(authenticator, "last_error", "createSession returned 401")
+
+    async def failed_check(_client):
+        return {"status": "failed", "error": authenticator.last_error}
+
+    monkeypatch.setattr(interaction_alerts, "check_notifications", failed_check)
+
+    result = await scheduler.run_interaction_alerts()
+
+    assert result["status"] == "failed"
+    assert result["check"]["error"] == "createSession returned 401"

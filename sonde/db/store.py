@@ -304,17 +304,30 @@ async def follower_baseline_pending() -> bool:
     return await get_meta(_FOLLOWER_BASELINE_KEY) == "importing"
 
 
+async def _follower_baseline_ready(db: aiosqlite.Connection) -> bool:
+    # Older databases have no explicit state. Preserve their follower history,
+    # including a successful import of an account with zero followers.
+    async with db.execute("""
+        SELECT COALESCE(
+            (SELECT value = 'complete' FROM meta WHERE key = ?),
+            EXISTS (SELECT 1 FROM follower_state)
+            OR EXISTS (SELECT 1 FROM sync_runs
+                        WHERE kind = 'full' AND status = 'ok' AND completed = 1)
+        )
+    """, (_FOLLOWER_BASELINE_KEY,)) as cur:
+        return bool((await cur.fetchone())[0])
+
+
+async def follower_baseline_ready() -> bool:
+    return await _follower_baseline_ready(await _db())
+
+
 async def begin_follower_baseline() -> bool:
     """Keep an initial full sweep a baseline import across failures and restarts."""
     async with _write_transaction() as db:
         state = await _get_meta(db, _FOLLOWER_BASELINE_KEY)
         if state is None:
-            async with db.execute("""
-                SELECT EXISTS (SELECT 1 FROM follower_state)
-                    OR EXISTS (SELECT 1 FROM sync_runs
-                                WHERE kind = 'full' AND status = 'ok' AND completed = 1)
-            """) as cur:
-                established = (await cur.fetchone())[0]
+            established = await _follower_baseline_ready(db)
             state = "complete" if established else "importing"
             await _set_meta(db, _FOLLOWER_BASELINE_KEY, state)
     return state == "importing"
@@ -1185,6 +1198,15 @@ async def recent_runs(limit: int = 8) -> list[dict]:
         "SELECT * FROM sync_runs ORDER BY id DESC LIMIT ?", (limit,)
     ) as cur:
         return [dict(r) for r in await cur.fetchall()]
+
+
+async def initial_follower_import_status() -> str:
+    db = await _db()
+    if await _follower_baseline_ready(db):
+        return "complete"
+    async with db.execute("SELECT status FROM sync_runs WHERE kind = 'full' ORDER BY id DESC LIMIT 1") as cur:
+        row = await cur.fetchone()
+    return row["status"] if row else "pending"
 
 
 async def last_sync_summary() -> dict | None:

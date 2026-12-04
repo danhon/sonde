@@ -29,10 +29,6 @@ from sonde.config import settings
 from sonde.db import store
 from sonde.jobs import registry
 
-# A full sweep of @danhon.com is 115 pages; used only to show a percentage
-# before the real total is known, which it never is until the cursor runs out.
-EXPECTED_FULL_SWEEP_PAGES = 115
-
 log = logging.getLogger("sonde.sync")
 
 
@@ -126,16 +122,16 @@ async def full_sweep(client: BlueskyClient | None = None) -> dict:
             )
             arrivals += a
             returns += r
-            registry.progress(
-                "full", page, EXPECTED_FULL_SWEEP_PAGES, "pages",
-                f"{seen:,} followers seen",
-            )
+            followers = "follower" if seen == 1 else "followers"
+            registry.progress("full", page, unit="pages", detail=f"{seen:,} {followers} seen")
             # Throttled: an interrupted sweep should leave a record of how far
             # it reached, without a write per page.
             if page % 10 == 0:
                 await store.record_progress(
                     run_id, pages=page, actors=seen, calls=client.calls
                 )
+                if first_ever:
+                    log.info("first follower import: %d pages fetched, %d followers seen", page, seen)
         completed = True
 
         # Trend the reported-vs-tracked gap; 1 extra call.
@@ -167,6 +163,8 @@ async def full_sweep(client: BlueskyClient | None = None) -> dict:
         run_id, status=status, completed=1, pages_fetched=pages, actors_seen=seen,
         new_followers=arrivals, lost_followers=len(lost), api_calls=client.calls,
     )
+    if first_ever and status == "ok":
+        log.info("first follower import complete: %d pages fetched, %d followers seen", pages, seen)
     return {
         "status": status, "kind": "full", "pages": pages, "seen": seen,
         "arrivals": arrivals, "returns": returns, "departures": len(lost),

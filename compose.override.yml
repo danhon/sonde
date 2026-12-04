@@ -1,8 +1,8 @@
-# For running sonde yourself: `docker compose up --build`, then
-# http://127.0.0.1:8090. docker compose reads this file only when COMPOSE_FILE
-# isn't set; a deployment that sets it (with its own proxy and network) never
-# loads it.
+# `make run` includes this loopback-only override. Deployments can select
+# their own Compose files to supply a private network and reverse proxy.
 services:
   app:
+    environment:
+      BLUESKY_ACTOR: "${BLUESKY_ACTOR:?Set BLUESKY_ACTOR in .env to a Bluesky handle or DID}"
     ports:
       - "127.0.0.1:8090:8090"

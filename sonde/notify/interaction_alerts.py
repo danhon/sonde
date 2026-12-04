@@ -41,6 +41,7 @@ from datetime import datetime, time, timedelta, timezone
 from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 
+from sonde.api.auth import authenticator
 from sonde.api.client import BlueskyClient
 from sonde.config import settings
 from sonde.db import store
@@ -213,9 +214,12 @@ async def run_interaction_alerts(client: BlueskyClient | None = None, *,
     client = client or BlueskyClient()
     now = now or datetime.now(timezone.utc)
     try:
-        # Always read: the digest's record of notable likes needs the rows
-        # and the follower counts even while the email switch is off.
-        check = await check_notifications(client)
+        # The digest uses notification data even when alert email is off.
+        # Public follower tracking can run without access to notifications.
+        if owns_client and not authenticator.configured:
+            check = {"status": "ok", "skipped": "Bluesky app password not configured"}
+        else:
+            check = await check_notifications(client)
         # A failed read is the run's failure too, so the caller sees it; what
         # is already stored is still emailed below.
         result = {"status": check["status"], "kind": "like-alerts", "sent": 0,
