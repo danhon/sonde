@@ -32,8 +32,7 @@
 {% if notice %}
 <p class="mt-4 border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900">
   {% if notice == 'archived' %}
-    That tag already exists but is archived — restore it below rather than
-    making a second one.
+    That name belongs to an archived circle. You can restore unmerged circles below.
   {% elif notice == 'exists' %}
     That tag already exists.
   {% elif notice and notice.startswith('merged-') %}
@@ -53,7 +52,7 @@
   {% elif notice == 'unknown-group' %}
     Pick a circle to merge into.
   {% elif notice == 'target-archived' %}
-    That circle is archived. Restore it first if you want to merge into it.
+    That circle is archived. Choose an active circle to merge into.
   {% else %}
     That name has no usable slug — try one with letters or numbers in it.
   {% endif %}
@@ -261,7 +260,7 @@
   </h2>
   <p class="mt-1 max-w-2xl text-xs text-slate-500">
     Hidden everywhere and no longer gaining members. Nothing was deleted —
-    restoring one brings its members back exactly as they were.
+    restoring an unmerged circle brings its members back exactly as they were.
   </p>
   <ul class="mt-3 flex flex-wrap gap-2">
     {% for a in archived %}
@@ -270,15 +269,16 @@
       <span class="font-mono text-[10px] tabular-nums text-slate-400">{{ a.members }}</span>
       {% if a.merged_into %}
       <span class="font-mono text-[10px] uppercase tracking-wider text-slate-400"
-            title="its members were moved there; restoring this would give you both again">
+            title="Its members were moved to the target circle">
         → {{ a.merged_into_name or a.merged_into }}
       </span>
-      {% endif %}
+      {% else %}
       <form method="post" action="/circles/{{ a.slug }}/archive?undo=true">
         <button type="submit"
                 class="font-mono text-[10px] uppercase tracking-wider text-slate-400
                        hover:text-emerald-700">restore</button>
       </form>
+      {% endif %}
     </li>
     {% endfor %}
   </ul>

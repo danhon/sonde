@@ -197,20 +197,38 @@
     People you both know
   </h2>
 
-  {% if p.shared.people %}
   <p class="mt-2 max-w-2xl text-xs text-slate-500">
-    {% if p.shared.exact %}
+    {% if p.shared.exact and p.shared.total == 0 %}
+    Bluesky found no people you both know in the completed lookup.
+    {% elif p.shared.exact %}
     All <strong>{{ p.shared.total }}</strong> of the accounts you follow who also
     follow {{ p.handle }} — asked of Bluesky directly, so this is the complete list.
-    {% else %}
+    {% elif p.shared.total %}
     <strong>At least {{ p.shared.total }}</strong> of the accounts you follow also
-    follow {{ p.handle }}. Worked out from the affinity index, which samples
-    {{ "{:,}".format(p.shared.sampled_sources) }} of the
-    {{ "{:,}".format(p.shared.follows_total) }} accounts you follow — so the real
-    number is higher and this list is a floor, not a total.
+    follow {{ p.handle }}, based on stored sightings.
+    {% else %}
+    Nobody found yet.
+    {% endif %}
+    {% if p.shared.named_at %}Last named lookup {{ p.shared.named_at[:10] }}.{% endif %}
+    {% if p.shared.named_status == 'capped' %}Bluesky had more results when the lookup reached its limit.
+    {% elif p.shared.named_status == 'partial' %}The named lookup ended early.
+    {% elif p.shared.named_status == 'legacy' %}Completeness of the earlier lookup is unknown.
+    {% elif p.shared.named_status == 'stale' %}Your follows changed since the named lookup.
+    {% endif %}
+    {% if not p.shared.exact %}
+      {% if p.shared.sampled_sources and p.shared.follows_total %}
+      The affinity index sampled {{ "{:,}".format(p.shared.sampled_sources) }} of the
+      {{ "{:,}".format(p.shared.follows_total) }} accounts you follow{% if p.shared.sampled_at %} as of {{ p.shared.sampled_at[:10] }}{% endif %}.
+      {% elif not p.shared.total %}
+      The affinity index frequently finds nobody in a sample.
+      {% endif %}
+      {% if not p.shared.total and not p.shared.named_status and not p.shared.sampled %}
+      There is no measurement for this person yet.
+      {% endif %}
     {% endif %}
   </p>
 
+  {% if p.shared.people %}
   <ul class="mt-3 flex flex-wrap gap-x-6 gap-y-1">
     {% for s in p.shared.people %}
     <li class="flex min-w-0 items-baseline gap-2 text-sm">
@@ -221,18 +239,10 @@
     </li>
     {% endfor %}
   </ul>
+  {% endif %}
   {% if p.shared.total > p.shared.people|length %}
   <p class="mt-2 font-mono text-[10px] uppercase tracking-widest text-slate-400">
     showing {{ p.shared.people|length }} of {{ p.shared.total }}
-  </p>
-  {% endif %}
-
-  {% else %}
-  <p class="mt-3 text-sm text-slate-500">
-    Nobody found yet. The affinity index samples
-    {{ "{:,}".format(p.shared.sampled_sources) }} of the
-    {{ "{:,}".format(p.shared.follows_total) }} accounts you follow, so it
-    frequently finds nobody even where there is somebody.
   </p>
   {% endif %}
 
@@ -242,7 +252,7 @@
             class="border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs
                    hover:border-red-800 hover:text-red-800"
             title="asks Bluesky directly — one to three API calls, needs the app password">
-      Get the exact list
+      Check Bluesky
     </button>
   </form>
   {% endif %}

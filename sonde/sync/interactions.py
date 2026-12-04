@@ -1,24 +1,18 @@
-"""Capturing interactions, inbound and outbound.
+"""Collect append-only interaction history from notifications and the author feed.
 
-Reconstructing this by walking my 23,602 posts and asking who liked, reposted
-and quoted each would be ~94,000 calls and about nine hours.
-`listNotifications` returns every inbound interaction — author, reason, which
-post, when — at 100 per call, so 50,000 notifications is 500 calls and three
-minutes. Roughly 190x cheaper for strictly more information.
-
-Outbound is nearly free: my own author feed already carries my replies (the
-reply parent names who I replied to), my reposts and my quote posts.
-
-**Interactions are stored append-only as they are observed.** The notification
-API's retention window is finite and undocumented, so sonde accumulates its own
-history and the score improves the longer it runs — the same reasoning that
-makes `follow_events` the one irreplaceable table. Incremental runs walk back
-only to the newest interaction already stored.
+Bluesky keeps a finite, undocumented amount of history. The scheduled sync
+keeps a separate watermark and unfinished cursor for each stream. The light
+notifications check can add recent events without changing that coverage.
 """
 
 from __future__ import annotations
 
+import json
 import logging
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+
+import httpx
 
 from sonde.api.auth import authenticator
 from sonde.api.client import BlueskyClient
@@ -29,16 +23,39 @@ from sonde.jobs import registry
 log = logging.getLogger("sonde.interactions")
 
 PAGE = 100
-# Where this sync's own walk of notifications last stopped. Not the table's
-# newest inbound row: the notifications check writes those too.
 INBOUND_SYNCED_KEY = "interactions_inbound_synced_to"
-# The marker's value when this sync has never walked inbound: no stop point,
-# read history in full. Distinct from an absent marker, which means a database
-# from before the notifications check (see `sync`).
-NEVER_SYNCED = ""
-# Reasons that say something about a relationship. `follow` is already tracked
-# by the sweep, and starterpack/verified notifications are not interactions.
+OUTBOUND_SYNCED_KEY = "interactions_outbound_synced_to"
+NOTIFICATIONS_CHECKED_KEY = "notifications_checked_to"
 INTERESTING = {"like", "repost", "reply", "quote", "mention"}
+
+
+@dataclass
+class _Walk:
+    stop_at: str | None
+    oldest: str | None = None
+    newest: str | None = None
+    cursor: str | None = None
+    seen_cursors: list[str] = field(default_factory=list)
+
+
+@dataclass
+class InteractionScan:
+    rows: list[dict] = field(default_factory=list)
+    authors: dict[str, dict] = field(default_factory=dict)
+    pages: int = 0
+    outcome: str = "capped"
+    stored: int = 0
+
+
+def _timestamp(value: str | None) -> str | None:
+    """Normalize timestamp precision and offsets for chronological comparisons."""
+    try:
+        when = datetime.fromisoformat(value)
+    except (ValueError, TypeError):
+        return None
+    return when.replace(tzinfo=when.tzinfo or timezone.utc).astimezone(timezone.utc).isoformat(
+        timespec="microseconds"
+    )
 
 
 def _thread_of(record: dict) -> str | None:
@@ -47,127 +64,189 @@ def _thread_of(record: dict) -> str | None:
     return root.get("uri") or reply.get("parent", {}).get("uri")
 
 
-async def ingest_notifications(client: BlueskyClient, *, max_pages: int,
-                               stop_at: str | None,
-                               authors: dict[str, dict] | None = None,
-                               ) -> tuple[list[dict], int]:
-    """Walk notifications newest-first, stopping at what we already have.
+def _inbound_row(scan: InteractionScan, note: dict, when: str) -> None:
+    author = (note.get("author") or {}).get("did")
+    reason = note.get("reason")
+    if reason not in INTERESTING or not author:
+        return
+    scan.authors.setdefault(author, note["author"])
+    subject = note.get("reasonSubject")
+    scan.rows.append({
+        "did": author, "direction": "inbound", "kind": reason, "uri": note.get("uri"),
+        "subject": subject, "thread": _thread_of(note.get("record") or {}) or subject,
+        "occurred_at": when,
+    })
 
-    Pass `authors` to collect the profileView of everyone behind a stored
-    interaction, keyed by DID (newest sighting wins). It carries
-    `verification`, which the rows themselves do not.
-    """
-    rows: list[dict] = []
-    cursor: str | None = None
-    pages = 0
-    while pages < max_pages:
-        params: dict[str, object] = {"limit": PAGE}
-        if cursor:
-            params["cursor"] = cursor
-        data = await client.xrpc(
-            "app.bsky.notification.listNotifications", params, authed=True
-        )
-        pages += 1
-        notifications = data.get("notifications") or []
-        if not notifications:
-            break
 
-        for note in notifications:
-            when = note.get("indexedAt") or ""
-            if stop_at and when <= stop_at:
-                # Caught up with what is already stored.
-                return rows, pages
-            reason = note.get("reason")
-            if reason not in INTERESTING:
-                continue
-            author = (note.get("author") or {}).get("did")
-            if not author:
-                continue
-            if authors is not None:
-                authors.setdefault(author, note["author"])
-            record = note.get("record") or {}
-            rows.append({
-                "did": author, "direction": "inbound", "kind": reason,
-                "uri": note.get("uri"),
-                "subject": note.get("reasonSubject"),
-                "thread": _thread_of(record) or note.get("reasonSubject"),
-                "occurred_at": when,
+def _outbound_rows(scan: InteractionScan, item: dict, when: str) -> None:
+    post = item.get("post") or {}
+    uri = post.get("uri")
+    record = post.get("record") or {}
+    reason = item.get("reason") or {}
+    if reason.get("$type", "").endswith("reasonRepost"):
+        other = (post.get("author") or {}).get("did")
+        if other:
+            scan.rows.append({
+                "did": other, "direction": "outbound", "kind": "repost",
+                "uri": uri, "subject": uri, "thread": uri, "occurred_at": when,
             })
+        return
 
-        cursor = data.get("cursor")
-        if not cursor:
-            break
-    return rows, pages
+    reply = item.get("reply") or {}
+    parent = reply.get("parent") or {}
+    parent_author = (parent.get("author") or {}).get("did")
+    if parent_author:
+        scan.rows.append({
+            "did": parent_author, "direction": "outbound", "kind": "reply",
+            "uri": uri, "subject": parent.get("uri"),
+            "thread": _thread_of(record) or (reply.get("root") or {}).get("uri"),
+            "occurred_at": when,
+        })
+    embedded = (record.get("embed") or {}).get("record") or {}
+    quoted = embedded.get("uri") or (embedded.get("record") or {}).get("uri")
+    if quoted and quoted.startswith("at://"):
+        scan.rows.append({
+            "did": quoted.split("/")[2], "direction": "outbound", "kind": "quote",
+            "uri": uri, "subject": quoted, "thread": quoted, "occurred_at": when,
+        })
 
 
-async def ingest_outbound(client: BlueskyClient, *, max_pages: int,
-                          stop_at: str | None) -> tuple[list[dict], int]:
-    """My replies, reposts and quote posts, from my own feed."""
-    rows: list[dict] = []
-    cursor: str | None = None
-    pages = 0
-    while pages < max_pages:
-        params: dict[str, object] = {
-            "actor": settings.actor, "limit": PAGE,
-            "filter": "posts_with_replies",
-        }
-        if cursor:
-            params["cursor"] = cursor
-        data = await client.xrpc("app.bsky.feed.getAuthorFeed", params)
-        pages += 1
-        feed = data.get("feed") or []
-        if not feed:
-            break
+def _feed_time(item: dict) -> str | None:
+    # The feed places reposts by repost time, not the original post's time.
+    return (item.get("reason") or {}).get("indexedAt") or (item.get("post") or {}).get("indexedAt")
 
-        for item in feed:
-            post = item.get("post") or {}
-            when = post.get("indexedAt") or ""
-            if stop_at and when <= stop_at:
-                return rows, pages
-            record = post.get("record") or {}
 
-            # A repost of someone else's post.
-            reason = item.get("reason") or {}
-            if reason.get("$type", "").endswith("reasonRepost"):
-                other = (post.get("author") or {}).get("did")
-                if other and other != post.get("author", {}).get("did", other):
-                    pass
-                if other:
-                    rows.append({
-                        "did": other, "direction": "outbound", "kind": "repost",
-                        "uri": post.get("uri"), "subject": post.get("uri"),
-                        "thread": post.get("uri"), "occurred_at": when,
-                    })
+def _rejected_cursor(exc: httpx.HTTPStatusError) -> bool:
+    if exc.response.status_code != 400:
+        return False
+    try:
+        error = exc.response.json()
+    except ValueError:
+        return False
+    return isinstance(error, dict) and "cursor" in (
+        str(error.get("error", "")) + " " + str(error.get("message", ""))
+    ).lower()
+
+
+async def _read_stream(client: BlueskyClient, *, inbound: bool, max_pages: int,
+                       walk: _Walk, light: bool) -> InteractionScan:
+    if inbound:
+        method, key = "app.bsky.notification.listNotifications", "notifications"
+        params: dict[str, object] = {"limit": PAGE}
+    else:
+        method, key = "app.bsky.feed.getAuthorFeed", "feed"
+        params = {"actor": settings.actor, "limit": PAGE, "filter": "posts_with_replies"}
+
+    scan = InteractionScan()
+    seen = set(walk.seen_cursors)
+    for _ in range(max_pages):
+        if walk.cursor:
+            params["cursor"] = walk.cursor
+        scan.pages += 1
+        try:
+            page = await client.xrpc(method, params, authed=inbound)
+        except httpx.HTTPStatusError as exc:
+            if walk.cursor and _rejected_cursor(exc):
+                scan.outcome = "invalid_cursor"
+                break
+            raise
+        items = page.get(key)
+        if not isinstance(items, list):
+            raise ValueError(f"Bluesky returned an invalid {key} page")
+
+        for item in items:
+            raw_time = item.get("indexedAt") if inbound else _feed_time(item)
+            when = _timestamp(raw_time)
+            if when is None:
                 continue
+            walk.oldest = min(walk.oldest or when, when)
+            walk.newest = max(walk.newest or when, when)
+            if walk.stop_at and when < walk.stop_at:
+                continue
+            # Include equal timestamps, including ties on the next page.
+            if inbound:
+                _inbound_row(scan, item, raw_time)
+            else:
+                _outbound_rows(scan, item, raw_time)
 
-            # A reply of mine: the parent's author is who I replied to.
-            reply = item.get("reply") or {}
-            parent_author = ((reply.get("parent") or {}).get("author") or {}).get("did")
-            if parent_author:
-                rows.append({
-                    "did": parent_author, "direction": "outbound", "kind": "reply",
-                    "uri": post.get("uri"),
-                    "subject": (reply.get("parent") or {}).get("uri"),
-                    "thread": _thread_of(record)
-                              or (reply.get("root") or {}).get("uri"),
-                    "occurred_at": when,
-                })
-
-            # A quote post of mine.
-            embed = record.get("embed") or {}
-            quoted = (embed.get("record") or {}).get("uri") or \
-                     ((embed.get("record") or {}).get("record") or {}).get("uri")
-            if quoted and quoted.startswith("at://"):
-                rows.append({
-                    "did": quoted.split("/")[2], "direction": "outbound",
-                    "kind": "quote", "uri": post.get("uri"), "subject": quoted,
-                    "thread": quoted, "occurred_at": when,
-                })
-
-        cursor = data.get("cursor")
-        if not cursor:
+        if walk.stop_at and walk.oldest:
+            # The light check keeps its one-page fast path after seeing the
+            # last timestamp. The scheduled scan can continue across pages
+            # to catch boundary ties for the durable history.
+            if walk.oldest < walk.stop_at or (light and walk.oldest == walk.stop_at):
+                scan.outcome = "boundary"
+                break
+        cursor = page.get("cursor")
+        if cursor is None or cursor == "":
+            scan.outcome = "gap" if walk.stop_at and walk.oldest and walk.oldest > walk.stop_at else "end"
             break
-    return rows, pages
+        if not isinstance(cursor, str) or cursor in seen:
+            scan.outcome = "invalid_cursor"
+            break
+        seen.add(cursor)
+        walk.seen_cursors.append(cursor)
+        walk.cursor = cursor
+    return scan
+
+
+def _cover(intervals: list, start: str, end: str) -> list[tuple[str, str]]:
+    """Coalesce overlapping observations while keeping retention gaps visible."""
+    merged = []
+    for left, right in sorted([*map(tuple, intervals), (start, end)]):
+        if merged and left <= merged[-1][1]:
+            previous_left, previous_right = merged.pop()
+            left, right = previous_left, max(previous_right, right)
+        merged.append((left, right))
+    return merged
+
+
+async def _collect_stream(client: BlueskyClient, direction: str, *, max_pages: int,
+                          full: bool = False, light: bool = False) -> InteractionScan:
+    marker_key = NOTIFICATIONS_CHECKED_KEY if light else (
+        INBOUND_SYNCED_KEY if direction == "inbound" else OUTBOUND_SYNCED_KEY
+    )
+    coverage_key = f"{marker_key}_coverage"
+    previous = await store.get_meta(coverage_key)
+    coverage = json.loads(previous) if previous else {"intervals": []}
+    if light:
+        # Pin the legacy scheduled watermark before we append anything to its
+        # inbound stream. The light check has its own recent-only marker.
+        await store.initialize_interaction_marker(INBOUND_SYNCED_KEY, "inbound")
+        marker = await store.get_meta(marker_key)
+    else:
+        marker = await store.initialize_interaction_marker(marker_key, direction)
+    pending = coverage.get("pending")
+    if pending and (not full or pending["stop_at"] is None):
+        walk = _Walk(**pending)
+    else:
+        walk = _Walk(stop_at=None if full else _timestamp(marker))
+
+    scan = await _read_stream(
+        client, inbound=direction == "inbound", max_pages=max_pages, walk=walk, light=light,
+    )
+    current = _timestamp(marker)
+    new_marker = None
+    finished = scan.outcome in {"boundary", "end", "gap"}
+    if walk.newest and (current is None or walk.newest > current):
+        if finished or (light and scan.outcome == "capped"):
+            new_marker = walk.newest
+    if finished and walk.oldest and walk.newest:
+        start = walk.stop_at if scan.outcome == "boundary" else walk.oldest
+        if start <= walk.newest:
+            coverage["intervals"] = _cover(coverage["intervals"], start, walk.newest)
+    coverage["outcome"] = scan.outcome
+    coverage["pending"] = asdict(walk) if scan.outcome == "capped" and not light else None
+    scan.stored = await store.publish_interaction_scan(
+        scan.rows, scan.authors, marker_key=marker_key, marker=new_marker,
+        coverage_key=coverage_key, previous_coverage=previous, coverage=json.dumps(coverage),
+    )
+    return scan
+
+
+async def collect_recent_notifications(client: BlueskyClient) -> InteractionScan:
+    return await _collect_stream(
+        client, "inbound", max_pages=settings.notification_check_max_pages, light=True,
+    )
 
 
 async def sync(client: BlueskyClient | None = None, *,
@@ -178,9 +257,7 @@ async def sync(client: BlueskyClient | None = None, *,
     max_pages = max_pages if max_pages is not None else settings.interaction_max_pages
 
     if not await authenticator.token():
-        # Attention scarcity needs no auth and no interactions — score it
-        # anyway, so an unauthenticated install still ranks relationships by
-        # the one signal it can see.
+        # An unauthenticated install can still score attention scarcity.
         scored = await store.score_relationships()
         await store.commit()
         await store.finish_run(
@@ -193,58 +270,30 @@ async def sync(client: BlueskyClient | None = None, *,
                 "skipped": "not authenticated", "api_calls": 0,
                 "with_attention": scored.get("with_attention", 0)}
 
-    stored = 0
     try:
-        # Incremental by default: walk back only to what we already hold.
-        # The notifications check stores inbound rows between syncs, so the
-        # table's newest row is no longer where this sync stopped. Inbound
-        # resumes from its own marker (falling back to the table for a
-        # database from before the check existed), which keeps this sync the
-        # backstop for anything a capped check skipped; outbound stops at the
-        # newest outbound row, which only this sync writes.
-        #
-        # The marker has three states. Absent: the check has never run, so
-        # every inbound row is this sync's and the table's newest is where it
-        # stopped. NEVER_SYNCED: the check pinned it on a database with no
-        # inbound rows, so walk everything. Otherwise: where this sync stopped.
-        marker = await store.get_meta(INBOUND_SYNCED_KEY)
-        if marker is None:
-            inbound_stop = await store.latest_interaction_at("inbound")
-        else:
-            inbound_stop = marker or None
         registry.progress("interactions", 0, 2, "sources", "notifications")
-        # Authors get an actors row (never a follower_state row), as in the
-        # check: a stranger only this sync saw must still be judged notable.
-        authors: dict[str, dict] = {}
-        inbound, in_pages = await ingest_notifications(
-            client, max_pages=max_pages, stop_at=None if full else inbound_stop,
-            authors=authors)
-
+        inbound = await _collect_stream(client, "inbound", max_pages=max_pages, full=full)
         registry.progress("interactions", 1, 2, "sources", "my own feed")
-        outbound, out_pages = await ingest_outbound(
-            client, max_pages=max_pages,
-            stop_at=None if full else await store.latest_interaction_at("outbound"))
-
-        for profile in authors.values():
-            await store.upsert_actor(profile)
-        stored = await store.record_interactions(inbound + outbound)
-        if inbound:
-            newest = max(r["occurred_at"] for r in inbound)
-            if not inbound_stop or newest > inbound_stop:
-                await store.set_meta(INBOUND_SYNCED_KEY, newest)
+        outbound = await _collect_stream(client, "outbound", max_pages=max_pages, full=full)
         await store.score_relationships()
         await store.commit()
     except Exception as exc:  # noqa: BLE001
-        await store.finish_run(run_id, status="failed", error=str(exc),
-                               api_calls=client.calls)
+        await store.finish_run(run_id, status="failed", error=str(exc), api_calls=client.calls)
         log.exception("interaction sync failed")
         raise
     finally:
         if owns_client:
             await client.aclose()
 
-    await store.finish_run(run_id, status="ok", completed=1, actors_seen=stored,
-                           pages_fetched=in_pages + out_pages, api_calls=client.calls)
-    return {"status": "ok", "kind": "interactions", "stored": stored,
-            "inbound": len(inbound), "outbound": len(outbound),
-            "pages": in_pages + out_pages, "api_calls": client.calls}
+    outcomes = {"inbound": inbound.outcome, "outbound": outbound.outcome}
+    incomplete = [f"{stream}: {outcome}" for stream, outcome in outcomes.items()
+                  if outcome in {"capped", "invalid_cursor", "gap"}]
+    status = "partial" if incomplete else "ok"
+    stored, pages = inbound.stored + outbound.stored, inbound.pages + outbound.pages
+    await store.finish_run(
+        run_id, status=status, completed=not incomplete, actors_seen=stored,
+        pages_fetched=pages, api_calls=client.calls, error=", ".join(incomplete) or None,
+    )
+    return {"status": status, "kind": "interactions", "stored": stored,
+            "inbound": len(inbound.rows), "outbound": len(outbound.rows),
+            "pages": pages, "api_calls": client.calls, "coverage": outcomes}

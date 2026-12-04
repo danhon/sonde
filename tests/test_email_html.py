@@ -8,6 +8,9 @@ exact markup.
 """
 
 from email.message import EmailMessage
+from io import BytesIO
+
+from PIL import Image
 
 from sonde.notify import email_html as h
 
@@ -169,6 +172,16 @@ def test_the_check_is_attached_once_when_the_html_uses_it():
     icons = [p for p in message.walk() if p.get("Content-ID", "").strip("<>") == h.CHECK_CID]
     assert len(icons) == 1
     assert icons[0]["Content-Disposition"].startswith("inline")
+
+
+def test_the_embedded_badge_is_twice_its_display_size():
+    message = EmailMessage()
+    message.set_content("plain")
+    h.attach(message, h.render_arrivals(verified(), {}), {})
+    icon = next(part for part in message.walk()
+                if part.get_content_type() == "image/png")
+    with Image.open(BytesIO(icon.get_content())) as image:
+        assert image.size == (28, 28)
 
 
 def test_a_check_is_only_attached_if_the_html_refers_to_one():

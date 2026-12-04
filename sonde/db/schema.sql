@@ -324,6 +324,27 @@ CREATE TABLE IF NOT EXISTS interactions (
 CREATE INDEX IF NOT EXISTS idx_int_did  ON interactions (did, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS idx_int_time ON interactions (occurred_at DESC);
 CREATE INDEX IF NOT EXISTS idx_int_thread ON interactions (thread);
+CREATE INDEX IF NOT EXISTS idx_int_inbound_post_subject ON interactions (subject)
+    WHERE direction = 'inbound' AND kind IN ('like', 'repost', 'reply', 'quote');
+CREATE INDEX IF NOT EXISTS idx_int_reply_time ON interactions (julianday(occurred_at))
+    WHERE kind = 'reply';
+
+CREATE TABLE IF NOT EXISTS follow_up_states (
+    kind          TEXT NOT NULL CHECK (kind IN ('reply', 'reconnect')),
+    evidence_id   INTEGER NOT NULL REFERENCES interactions(id) ON DELETE CASCADE,
+    state         TEXT NOT NULL CHECK (state IN ('open', 'snoozed', 'done')),
+    snoozed_until TEXT,
+    revision      INTEGER NOT NULL CHECK (revision > 0),
+    PRIMARY KEY (kind, evidence_id),
+    CHECK ((state = 'snoozed') = (snoozed_until IS NOT NULL))
+);
+
+CREATE TABLE IF NOT EXISTS audience_segments (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    name     TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    filters  TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1
+);
 
 -- Who you and a follower both know: accounts you follow that also follow them.
 -- Exactly what `getKnownFollowers` returns, stored because the relevance job
@@ -331,8 +352,8 @@ CREATE INDEX IF NOT EXISTS idx_int_thread ON interactions (thread);
 --
 -- Separate from `affinity_edges` on purpose. That table is a SAMPLE — 590 of
 -- 4,435 follows — and answers the same question approximately for everyone.
--- This is exact and complete, and only exists for actors the job has reached.
--- Merging them would make a partial answer indistinguishable from a full one.
+-- Named lookups can stop at the scoring cap. Keep their coverage even if
+-- they found nobody, and leave legacy sightings without a completeness claim.
 CREATE TABLE IF NOT EXISTS known_followers (
     did        TEXT NOT NULL,     -- the follower whose page this is
     known_did  TEXT NOT NULL,     -- someone I follow who also follows them
@@ -341,6 +362,26 @@ CREATE TABLE IF NOT EXISTS known_followers (
 );
 
 CREATE INDEX IF NOT EXISTS idx_kf_did ON known_followers (did);
+CREATE INDEX IF NOT EXISTS idx_kf_source ON known_followers (known_did, did);
+
+CREATE TABLE IF NOT EXISTS known_follower_lookups (
+    did        TEXT PRIMARY KEY,
+    status     TEXT NOT NULL CHECK (status IN ('complete', 'capped', 'partial')),
+    fetched_at TEXT NOT NULL
+);
+
+-- One witness per person, with both origins if both collected the same edge.
+-- Consumers apply their own visibility, follow and Circle eligibility rules.
+CREATE VIEW IF NOT EXISTS shared_connection_evidence AS
+    SELECT k.did, k.known_did AS source_did, 1 AS named, k.fetched_at AS named_at,
+           EXISTS (SELECT 1 FROM affinity_edges e
+                    WHERE e.source_did = k.known_did AND e.did = k.did) AS sampled
+      FROM known_followers k WHERE k.did <> k.known_did
+    UNION ALL
+    SELECT e.did, e.source_did, 0, NULL, 1
+      FROM affinity_edges e WHERE e.did <> e.source_did
+       AND NOT EXISTS (SELECT 1 FROM known_followers k
+                       WHERE k.did = e.did AND k.known_did = e.source_did);
 
 -- ---------------------------------------------------------------- M28
 
@@ -385,4 +426,58 @@ CREATE TABLE IF NOT EXISTS post_previews (
     uri        TEXT PRIMARY KEY,
     text       TEXT,
     fetched_at TEXT NOT NULL
+);
+
+-- Bot reporting keeps the receiving account explicit, independent of Sonde's
+-- personal interactions. The same mention can be delivered to multiple bots.
+CREATE TABLE IF NOT EXISTS bot_accounts (
+    did             TEXT PRIMARY KEY,
+    label           TEXT NOT NULL,
+    handle          TEXT,
+    enrolled_at     TEXT NOT NULL,
+    last_attempt_at TEXT,
+    last_sync_at    TEXT,
+    last_error      TEXT,
+    active          INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS bot_actors (
+    did                     TEXT PRIMARY KEY,
+    handle                  TEXT,
+    display_name            TEXT,
+    avatar_url              TEXT,
+    verified_status         TEXT,
+    trusted_verifier_status TEXT,
+    followers_count         INTEGER,
+    counts_at               TEXT,
+    labels                  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS bot_interactions (
+    account_did TEXT NOT NULL REFERENCES bot_accounts(did),
+    kind        TEXT NOT NULL CHECK (kind IN ('like', 'repost', 'quote', 'reply', 'mention')),
+    uri         TEXT NOT NULL,
+    actor_did   TEXT NOT NULL,
+    subject_uri TEXT,
+    occurred_at TEXT NOT NULL,
+    PRIMARY KEY (account_did, kind, uri)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_interactions_time ON bot_interactions (account_did, occurred_at);
+
+CREATE TABLE IF NOT EXISTS bot_posts (
+    account_did  TEXT NOT NULL REFERENCES bot_accounts(did),
+    uri          TEXT NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('original', 'quote', 'reply')),
+    text         TEXT NOT NULL,
+    published_at TEXT NOT NULL,
+    PRIMARY KEY (account_did, uri)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_posts_time ON bot_posts (account_did, published_at);
+
+CREATE TABLE IF NOT EXISTS bot_coverage (
+    account_did TEXT NOT NULL REFERENCES bot_accounts(did),
+    stream      TEXT NOT NULL CHECK (stream IN ('interactions', 'posts')),
+    starts_at   TEXT NOT NULL,
+    ends_at     TEXT NOT NULL CHECK (ends_at >= starts_at),
+    PRIMARY KEY (account_did, stream, starts_at)
 );

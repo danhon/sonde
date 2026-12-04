@@ -27,15 +27,14 @@ from sonde.api.graph import batched, get_profiles
 from sonde.config import settings
 from sonde.db import store
 from sonde.sync.interactions import (
-    INBOUND_SYNCED_KEY,
-    NEVER_SYNCED,
-    ingest_notifications,
+    NOTIFICATIONS_CHECKED_KEY,
+    collect_recent_notifications,
 )
 
 log = logging.getLogger("sonde.notifications")
 
 # Where the last successful check stopped: the newest `indexedAt` it stored.
-MARKER_KEY = "notifications_checked_to"
+MARKER_KEY = NOTIFICATIONS_CHECKED_KEY
 
 # How far back a like or repost still has its author's count refreshed. It
 # matches the 48-hour alert lookback, so an author whose lookup failed is
@@ -49,12 +48,8 @@ async def check_notifications(client: BlueskyClient) -> dict:
     Never raises for an API failure: it returns `status: "failed"` with the
     marker untouched, so a caller can carry on with what is already stored.
     """
-    marker = await store.get_meta(MARKER_KEY)
-    authors: dict[str, dict] = {}
     try:
-        rows, pages = await ingest_notifications(
-            client, max_pages=settings.notification_check_max_pages,
-            stop_at=marker, authors=authors)
+        scan = await collect_recent_notifications(client)
     except Exception as exc:  # noqa: BLE001
         log.warning("notifications check failed: %s", exc)
         # Recorded as a run only when it fails: the digest's health section
@@ -64,29 +59,14 @@ async def check_notifications(client: BlueskyClient) -> dict:
         await store.finish_run(run_id, status="failed", error=str(exc)[:300])
         return {"status": "failed", "error": str(exc), "stored": 0, "refreshed": 0}
 
-    # Without a marker the sync falls back to the table's newest inbound row,
-    # which this check is about to move. Pin where the sync really stopped
-    # first: the newest inbound row of a database from before this check, or
-    # NEVER_SYNCED on a fresh one, so the first sync still walks all history.
-    if await store.get_meta(INBOUND_SYNCED_KEY) is None:
-        synced = await store.latest_interaction_at("inbound")
-        await store.set_meta(INBOUND_SYNCED_KEY, synced or NEVER_SYNCED)
-
-    for profile in authors.values():
-        await store.upsert_actor(profile)
-    stored = await store.record_interactions(rows)
-    await store.commit()
-    if rows:
-        await store.set_meta(MARKER_KEY, max(r["occurred_at"] for r in rows))
-
     # After the marker on purpose: a getProfiles failure must not make the
     # next check re-read notifications. The lookup is driven from the table,
     # so a failed one is simply retried next time.
     refreshed, refresh_error = await _refresh_counts(client)
     # The digest names each post by its first line, alerts on or off.
     await fetch_previews(client, await _notable_subjects())
-    result = {"status": "ok", "stored": stored, "pages": pages,
-              "refreshed": refreshed}
+    result = {"status": "ok", "stored": scan.stored, "pages": scan.pages,
+              "refreshed": refreshed, "coverage": scan.outcome}
     if refresh_error:
         result["refresh_error"] = refresh_error
     return result

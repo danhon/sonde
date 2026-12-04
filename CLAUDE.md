@@ -181,6 +181,10 @@ Pacific; the night goes out as one email at 07:00. Because the check writes
 inbound rows between syncs, the 6-hourly interactions sync resumes inbound from
 its own meta marker, `interactions_inbound_synced_to`, not from the table's
 newest row — otherwise anything a capped check skipped would never be backfilled.
+The scheduled sync commits a capped walk's cursor with its events and resumes
+that walk on the next run. Its inbound and outbound coverage intervals record
+what Bluesky returned, so the end of available history can leave a gap before
+the prior watermark. The light check keeps a separate recent-notification marker.
 
 ## Both alert emails are multipart, and the pictures are inside
 

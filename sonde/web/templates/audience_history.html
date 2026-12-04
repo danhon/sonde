@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% from "_sort.html" import qs, who with context %}
+
+{% block title %}Audience history prototype — sonde{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-baseline gap-4 border-b border-slate-300 pb-3">
+  <h1 class="font-mono text-xs font-semibold uppercase tracking-widest text-red-800">Audience history</h1>
+  <a href="/prototypes" class="ml-auto font-mono text-xs text-red-800 hover:underline">Prototypes →</a>
+</div>
+
+{% if not bounds %}
+<p class="mt-4 text-sm text-slate-600">There are no follower observations to compare yet.</p>
+{% else %}
+{% set base = {'a': a, 'b': b, 'cohort': cohort} %}
+<p class="mt-4 max-w-2xl text-sm text-slate-600">
+  Compare the audience Sonde observed by the end of two UTC days. Available dates run from {{ bounds[0] }} to {{ bounds[1] }}. The latest day may be partial.
+</p>
+<form method="get" action="/prototypes/history" class="mt-5 flex flex-wrap items-end gap-3">
+  <input type="hidden" name="cohort" value="{{ cohort }}">
+  <label class="block font-mono text-xs text-slate-600">Date A
+    <input type="date" name="a" value="{{ a }}" min="{{ bounds[0] }}" max="{{ bounds[1] }}" required
+           class="mt-1 block border border-slate-300 bg-white px-2 py-2 text-sm text-slate-900">
+  </label>
+  <label class="block font-mono text-xs text-slate-600">Date B
+    <input type="date" name="b" value="{{ b }}" min="{{ bounds[0] }}" max="{{ bounds[1] }}" required
+           class="mt-1 block border border-slate-300 bg-white px-2 py-2 text-sm text-slate-900">
+  </label>
+  <button class="border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-red-800 hover:border-red-800" type="submit">Compare</button>
+</form>
+{% if dates_adjusted %}
+<p class="mt-2 text-xs text-slate-500" role="status">Showing {{ a }} to {{ b }} within the available date range.</p>
+{% endif %}
+
+<p class="mt-6 text-sm text-slate-700">
+  <strong>{{ '{:,}'.format(counts.stayed + counts.gone) }}</strong> on {{ a }}
+  <span aria-hidden="true">→</span>
+  <strong>{{ '{:,}'.format(counts.stayed + counts.joined) }}</strong> on {{ b }}
+</p>
+<nav aria-label="Audience cohorts" class="mt-4 flex flex-wrap gap-4 border-b border-slate-300 pb-2">
+  {% for key, label in [('joined', 'Joined'), ('gone', 'Gone'), ('stayed', 'Stayed')] %}
+  <a href="{{ qs(base, {'cohort': key}) }}"
+     class="font-mono text-xs hover:underline {{ 'font-semibold text-red-800' if key == cohort else 'text-slate-600' }}"
+     {% if key == cohort %}aria-current="page"{% endif %}>
+    {{ label }} <span>{{ '{:,}'.format(counts[key]) }}</span>
+  </a>
+  {% endfor %}
+</nav>
+
+{% if cohort == 'stayed' and counts.cycled %}
+<p class="mt-3 text-sm text-slate-600">Sonde observed {{ '{:,}'.format(counts.cycled) }} of these people leave and return between the dates.</p>
+{% endif %}
+{% if rows %}
+<div class="mt-4 overflow-x-auto">
+  <table class="w-full text-sm">
+    <thead>
+      <tr class="border-b border-slate-300 text-left font-mono text-[10px] uppercase tracking-widest text-slate-500">
+        <th scope="col" class="py-2 pr-4">Person</th>
+        <th scope="col" class="py-2 pr-4">Latest observation by Date B</th>
+        <th scope="col" class="py-2 pr-4">Circles today</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr class="border-b border-slate-100">
+        <td class="py-2 pr-4">
+          {{ who(row, follow=false) }}
+          {% if row.display_name %}<p class="max-w-xs break-words text-xs text-slate-500">{{ row.display_name }}</p>{% endif %}
+        </td>
+        <td class="py-2 pr-4 text-xs text-slate-600">
+          <time datetime="{{ row.observed_date }}" class="font-mono">{{ row.observed_date }}</time>
+          {% if row.event_b == 'departed' %}· Departure observed
+          {% elif row.event_b == 'returned' %}· Return observed
+          {% elif row.event_b == 'followed' %}· Arrival observed
+          {% elif row.backfilled %}· Initial sweep
+          {% else %}· First seen{% endif %}
+          {% if row.departures and row.returns %}<p>Departures {{ row.departures }} · Returns {{ row.returns }}</p>{% endif %}
+        </td>
+        <td class="max-w-xs break-words py-2 pr-4 text-xs text-slate-500">{{ row.circles or '—' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% elif page > last_page %}
+<p class="mt-5 text-sm text-slate-600">This page is outside the available results.</p>
+{% else %}
+<p class="mt-5 text-sm text-slate-600">No people in this cohort for the selected dates.</p>
+{% endif %}
+
+{% if last_page > 1 or page > last_page %}
+<nav aria-label="Cohort pages" class="mt-5 flex flex-wrap gap-4 font-mono text-xs">
+  {% if page > 1 %}<a href="{{ qs(base, {'page': [page - 1, last_page]|min}) }}" class="text-red-800 hover:underline">← Previous</a>{% endif %}
+  <span class="text-slate-500">Page {{ page }} of {{ last_page }}</span>
+  {% if page < last_page %}<a href="{{ qs(base, {'page': page + 1}) }}" class="text-red-800 hover:underline">Next →</a>{% endif %}
+</nav>
+{% endif %}
+
+<p class="mt-6 max-w-2xl text-xs text-slate-500">
+  Membership is reconstructed from the initial sweep and captured arrivals, returns, and departures. Joined and Gone compare the two dates, so someone who left and returned can appear in Stayed. Handles, names, visibility, and circle memberships reflect the current database.
+</p>
+{% endif %}
+{% endblock %}

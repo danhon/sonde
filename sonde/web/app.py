@@ -178,9 +178,20 @@ def create_app() -> FastAPI:
     # and is the thing kept correct.
     app = FastAPI(title="sonde", docs_url=None, redoc_url=None, openapi_url=None)
 
-    from sonde.web import api, apikey
+    from sonde.web import (
+        api, apikey, arrival_evidence, audience, audience_history, bot_analytics,
+        follow_suggestions, follow_ups, post_responses, prototypes,
+    )
 
     app.include_router(api.router)
+    app.include_router(arrival_evidence.create_router(TEMPLATES))
+    app.include_router(audience.create_router(TEMPLATES))
+    app.include_router(audience_history.create_router(TEMPLATES))
+    app.include_router(bot_analytics.create_router(TEMPLATES))
+    app.include_router(follow_suggestions.create_router(TEMPLATES))
+    app.include_router(follow_ups.create_router(TEMPLATES))
+    app.include_router(post_responses.create_router(TEMPLATES))
+    app.include_router(prototypes.create_router(TEMPLATES))
 
     @app.exception_handler(api.ApiError)
     async def _api_error(request: Request, exc: api.ApiError):
@@ -733,8 +744,8 @@ def create_app() -> FastAPI:
     async def archive_group(slug: str, undo: bool = False) -> RedirectResponse:
         from sonde.db import store
 
-        await store.archive_group(slug, archived=not undo)
-        return RedirectResponse(f"/circles?slug={slug}" if undo else "/circles",
+        updated = await store.archive_group(slug, archived=not undo)
+        return RedirectResponse(f"/circles?slug={slug}" if undo and updated else "/circles",
                                 status_code=303)
 
     @app.post("/circles/apply")
@@ -789,7 +800,7 @@ def create_app() -> FastAPI:
 
     @app.post("/followers/{did}/known")
     async def fetch_known_now(did: str) -> RedirectResponse:
-        """Exact shared connections for one person, on demand.
+        """Read named shared connections for one person, on demand.
 
         The affinity index answers this for free but only from a sample of the
         accounts you follow, so it can say "at least these". This asks Bluesky
@@ -798,17 +809,14 @@ def create_app() -> FastAPI:
         """
         from sonde.api.auth import authenticator
         from sonde.api.client import BlueskyClient
-        from sonde.db import store
-        from sonde.sync.relevance import known_followers
+        from sonde.sync.relevance import refresh_known_followers
 
         if not await authenticator.token():
             return RedirectResponse(f"/followers/{did}#shared", status_code=303)
 
         client = BlueskyClient()
         try:
-            count, known = await known_followers(client, did)
-            await store.record_exact_affinity(did, count)
-            await store.save_known_followers(did, known)
+            await refresh_known_followers(client, did)
         finally:
             await client.aclose()
         return RedirectResponse(f"/followers/{did}#shared", status_code=303)

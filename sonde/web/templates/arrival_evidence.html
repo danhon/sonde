@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% set window_labels = {1: '24 hours', 7: '7 days'} %}
+{% set window = window_labels[days] %}
+{% set verbs = {'like': 'Like', 'repost': 'Repost', 'reply': 'Reply', 'quote': 'Quote'} %}
+{% macro time_label(value) %}
+  <time datetime="{{ value | replace(' ', 'T') }}Z">{{ value[:16] }} UTC</time>
+{% endmacro %}
+{% macro interval(minutes) %}
+  {% if minutes < 1 %}Under 1 min
+  {% elif minutes < 60 %}{{ minutes }} min
+  {% elif minutes < 1440 %}{{ minutes // 60 }} hr {{ minutes % 60 }} min
+  {% else %}{{ minutes // 1440 }} d {{ (minutes % 1440) // 60 }} hr
+  {% endif %}
+{% endmacro %}
+
+{% block title %}Arrival evidence — sonde{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-baseline gap-4 border-b border-slate-300 pb-3">
+  <h1 class="font-mono text-xs font-semibold uppercase tracking-widest text-red-800">Arrival evidence prototype</h1>
+  <a href="/prototypes" class="ml-auto font-mono text-xs text-red-800 hover:underline">← Prototype review</a>
+</div>
+<p class="mt-4 max-w-2xl text-sm text-slate-600">
+  Did Sonde capture more responses to your posts just before people followed than in the preceding window?
+</p>
+
+<form method="get" class="mt-4 flex flex-wrap items-end gap-3">
+  <label class="flex flex-col gap-1">
+    <span class="font-mono text-xs text-slate-600">Length of each comparison window</span>
+    <select name="days" class="border border-slate-300 bg-white px-2 py-1 text-sm">
+      {% for value, label in window_labels.items() %}
+      <option value="{{ value }}"{% if days == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit" class="bg-slate-900 px-4 py-1.5 font-mono text-xs uppercase tracking-widest text-white hover:bg-red-800">Compare</button>
+</form>
+
+{% if evidence is none %}
+<p class="mt-6 text-sm text-slate-600">Sonde needs the operator’s Bluesky DID to identify responses to your posts.</p>
+{% elif not evidence.capture_start %}
+<p class="mt-6 text-sm text-slate-600">Sonde has no dated responses to your posts in its capture.</p>
+{% else %}
+<p class="mt-4 max-w-3xl text-sm text-slate-600">
+  This compares each person with themselves across two adjacent windows of {{ window }}.
+  Sonde logged its first captured response on {{ evidence.capture_start[:10] }} and its latest
+  on {{ evidence.capture_end[:10] }} UTC. Both windows must fit within those dates.
+</p>
+
+{% if evidence.eligible %}
+<dl class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+  <div class="border border-slate-300 bg-white p-4">
+    <dt class="font-mono text-xs text-slate-600">Arrivals in the comparison</dt>
+    <dd class="mt-1 font-mono text-xl font-semibold tabular-nums">{{ "{:,}".format(evidence.eligible) }}</dd>
+    <dd class="mt-1 text-xs text-slate-600">Across {{ "{:,}".format(evidence.people) }} people</dd>
+  </div>
+  {% for count, label in [
+    (evidence.near, 'Responded in the last ' ~ window),
+    (evidence.prior, 'Responded in the preceding ' ~ window)
+  ] %}
+  <div class="border border-slate-300 bg-white p-4">
+    <dt class="font-mono text-xs text-slate-600">{{ label }}</dt>
+    <dd class="mt-1 font-mono text-xl font-semibold tabular-nums">{{ "{:,}".format(count) }}</dd>
+    <dd class="mt-1 text-xs text-slate-600">{{ "%.1f" | format(100 * count / evidence.eligible) }}% of arrivals</dd>
+  </div>
+  {% endfor %}
+</dl>
+<p class="mt-3 max-w-3xl text-xs text-slate-600">
+  Compared {{ "{:,}".format(evidence.eligible) }} of {{ "{:,}".format(evidence.arrivals_total) }} logged arrivals.
+  Included dates span {{ evidence.cohort_start[:10] }} through {{ evidence.cohort_end[:10] }} UTC.
+  {{ "{:,}".format(evidence.exact) }} use a follow record timestamp and
+  {{ "{:,}".format(evidence.eligible - evidence.exact) }} use sweep detection.
+  {{ "{:,}".format(evidence.both) }} had a captured response in both windows.
+</p>
+<p class="mt-2 max-w-3xl text-xs text-slate-600">
+  These counts show timing and association only. Sonde uses the stored follow record time when it
+  fits the current follow episode. A sweep can first see a follow after it happened, capture can
+  have gaps, and a person may have seen posts without responding.
+</p>
+
+{% if evidence.posts %}
+<h2 class="mt-6 font-mono text-xs font-semibold uppercase tracking-widest text-slate-600">Posts ranked by arrivals with a near response</h2>
+<p class="mt-2 text-sm text-slate-600">
+  Showing {{ evidence.posts | length }} of {{ "{:,}".format(evidence.posts_total) }} posts with a response in the near window.
+  An arrival can appear under several posts.
+</p>
+<div class="mt-2 overflow-x-auto">
+  <table class="w-full text-sm">
+    <thead>
+      <tr class="border-b border-slate-300 text-left font-mono text-[10px] uppercase tracking-widest text-slate-500">
+        <th scope="col" class="py-2 pr-4">Post</th>
+        <th scope="col" class="py-2 pr-4 text-right">Arrivals with a near response</th>
+        <th scope="col" class="py-2 pr-4 text-right">Arrivals with an earlier response</th>
+        <th scope="col" class="py-2 pr-4">Example interval</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in evidence.posts %}
+      <tr class="border-b border-slate-200">
+        <td class="py-2 pr-4">
+          <a href="/post-responses/{{ row.rkey | urlencode }}?days=all" class="break-words text-red-800 hover:underline">
+            {{ (row.preview or row.rkey) | truncate(90, true, '…') }}
+          </a>
+        </td>
+        <td class="py-2 pr-4 text-right font-mono tabular-nums">{{ "{:,}".format(row.near) }}</td>
+        <td class="py-2 pr-4 text-right font-mono tabular-nums">{{ "{:,}".format(row.prior) }}</td>
+        <td class="py-2 pr-4 text-xs text-slate-600">{{ interval(row.example.minutes) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h2 class="mt-6 font-mono text-xs font-semibold uppercase tracking-widest text-slate-600">Recent examples</h2>
+<ul class="mt-2 divide-y divide-slate-200">
+  {% for row in evidence.examples %}
+  <li class="flex flex-wrap gap-x-3 gap-y-1 py-2 text-sm">
+    <a href="/followers/{{ row.did | urlencode }}" class="break-words text-red-800 hover:underline">{{ row.handle or row.did }}</a>
+    <span class="text-slate-600">
+      {{ verbs[row.kind] }} at {{ time_label(row.response_at) }},
+      {{ interval(row.minutes) }} before {{ 'the follow record' if row.is_exact else 'first sweep detection' }}
+      at {{ time_label(row.arrival_at) }}
+    </span>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="mt-6 text-sm text-slate-600">The near window has no captured responses among the compared arrivals.</p>
+{% endif %}
+{% else %}
+<p class="mt-6 text-sm text-slate-600">No logged arrivals have both comparison windows inside the captured date range.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

@@ -5,6 +5,9 @@ half-finished sweep dangerous: it would read as thousands of people leaving at
 once. These tests drive synthetic sweep sequences through the real store.
 """
 
+import asyncio
+import sqlite3
+
 import httpx
 import pytest
 
@@ -81,6 +84,99 @@ async def test_arrivals_after_backfill_are_real_arrivals():
     assert result["arrivals"] == 1
     evs = await store.events_for("did:plc:new1")
     assert [e["event"] for e in evs] == ["followed"]
+
+
+async def test_actor_already_known_from_interactions_can_follow_for_the_first_time():
+    await run_full([cohort(1)])
+    newcomer = actor("did:plc:liked-first")
+    await store.upsert_actor(newcomer)
+    await store.commit()
+
+    result = await run_head([[newcomer, *cohort(1)]])
+
+    assert (result["arrivals"], result["returns"]) == (1, 0)
+    assert [e["event"] for e in await store.events_for(newcomer["did"])] == ["followed"]
+
+
+async def test_overlap_records_one_return():
+    await run_full([cohort(100)])
+    await run_full([cohort(99)])
+    await run_full([cohort(99)])
+
+    head, full = await asyncio.gather(run_head([cohort(100)]), run_full([cohort(100)]))
+
+    assert head["returns"] + full["returns"] == 1
+    assert [e["event"] for e in await store.events_for("did:plc:f99")] == ["returned", "departed"]
+
+
+async def test_failed_arrival_event_leaves_state_retryable_after_reopening():
+    await run_full([cohort(1)])
+    newcomer = actor("did:plc:retry-arrival")
+    newcomer["viewer"] = {"followedBy": "at://did:plc:retry-arrival/app.bsky.graph.follow/3mrasxegoj72j"}
+    db = await store.connect()
+    await db.executescript("""
+        CREATE TRIGGER reject_arrival BEFORE INSERT ON follow_events
+        WHEN NEW.did = 'did:plc:retry-arrival'
+        BEGIN SELECT RAISE(ABORT, 'injected event write failure'); END;
+    """)
+
+    with pytest.raises(sqlite3.IntegrityError, match="injected event write failure"):
+        await run_head([[newcomer, *cohort(1)]])
+    await store.close()
+    db = await store.connect()
+
+    assert newcomer["did"] not in await store.known_dids()
+    assert await store.events_for(newcomer["did"]) == []
+    assert (await store.recent_runs())[0]["status"] == "failed"
+    await db.execute("DROP TRIGGER reject_arrival")
+    result = await run_head([[newcomer, *cohort(1)]])
+    assert result["arrivals"] == 1
+    assert [e["event"] for e in await store.events_for(newcomer["did"])] == ["followed"]
+    assert (await store.follower_detail(newcomer["did"]))["followed_at"].startswith("2026-07-22T17:11")
+
+
+async def test_failed_departure_event_keeps_the_follower_and_evidence_retryable():
+    await run_full([cohort(100)])
+    await run_full([cohort(99)])
+    db = await store.connect()
+    await db.executescript("""
+        CREATE TRIGGER reject_departure BEFORE INSERT ON follow_events
+        WHEN NEW.event = 'departed'
+        BEGIN SELECT RAISE(ABORT, 'injected event write failure'); END;
+    """)
+
+    with pytest.raises(sqlite3.IntegrityError, match="injected event write failure"):
+        await run_full([cohort(99)])
+    await store.close()
+    db = await store.connect()
+
+    assert "did:plc:f99" in await store.known_dids()
+    assert await store.events_for("did:plc:f99") == []
+    await db.execute("DROP TRIGGER reject_departure")
+    assert (await run_full([cohort(99)]))["departures"] == 1
+    assert [e["event"] for e in await store.events_for("did:plc:f99")] == ["departed"]
+
+
+async def test_interrupted_first_full_sweep_remains_a_baseline_import():
+    def followers(request):
+        if request.url.params.get("cursor"):
+            return httpx.Response(500, json={"error": "InternalServerError"})
+        return httpx.Response(200, json={"followers": cohort(1), "cursor": "next"})
+
+    async with BlueskyClient(
+        "https://fake", transport=routed({"app.bsky.graph.getFollowers": followers}),
+        per_second=1000, max_retries=0,
+    ) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await runner.full_sweep(client)
+    await store.close()
+    await store.connect()
+
+    assert (await run_head([cohort(2)]))["skipped"] == "no baseline"
+    result = await run_full([cohort(2)])
+    assert result["backfilled"] is True
+    assert result["arrivals"] == 0
+    assert await store.events_for("did:plc:f1") == []
 
 
 # ------------------------------------------------- the two-sweep rule

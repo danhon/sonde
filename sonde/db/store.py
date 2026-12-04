@@ -11,9 +11,10 @@ import json
 import math
 import re
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Sequence
 
 import aiosqlite
 
@@ -163,6 +164,22 @@ async def _db() -> aiosqlite.Connection:
     return await connect()
 
 
+@asynccontextmanager
+async def _write_transaction():
+    """Own a short SQLite write transaction, separate from shared commits."""
+    await _db()
+    async with aiosqlite.connect(_db_path) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute("PRAGMA foreign_keys = ON")
+        await db.execute("BEGIN IMMEDIATE")
+        try:
+            yield db
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            raise
+
+
 # ---------------------------------------------------------------- actors
 
 def _labels_of(profile: dict) -> str:
@@ -179,7 +196,10 @@ async def upsert_actor(profile: dict) -> None:
     # A changed bio can change what the sweep matches, so the memo cannot
     # outlive the write.
     _clear_sweep_cache()
-    db = await _db()
+    await _upsert_actor(await _db(), profile)
+
+
+async def _upsert_actor(db: aiosqlite.Connection, profile: dict) -> None:
     verification = profile.get("verification") or {}
     now = utcnow()
     await db.execute(
@@ -237,17 +257,13 @@ async def known_dids() -> set[str]:
 # --------------------------------------------------------- follower state
 
 async def mark_seen(did: str, rank: int, *, backfilled: bool = False) -> bool:
-    """Record that `did` currently follows us. Returns True if this is an arrival.
+    """Record follower state directly. Sweeps use `record_follower_sightings`."""
+    return bool(await _mark_seen(await _db(), did, rank, backfilled=backfilled))
 
-    `missed_sweeps` resets to 0 on *any* sighting, including a head sweep — that
-    reset is what stops a transient page skip from accumulating toward departure.
 
-    A head sweep and a full sweep can be mid-flight at the same time and land on
-    the same DID, so the INSERT must never fail on the `did` PRIMARY KEY just
-    because another coroutine's SELECT-then-INSERT interleaved with this one's —
-    `ON CONFLICT DO NOTHING` makes the insert idempotent instead of throwing.
-    """
-    db = await _db()
+async def _mark_seen(db: aiosqlite.Connection, did: str, rank: int, *,
+                     backfilled: bool) -> str | None:
+    """Classify against follower state and reset misses on any sighting."""
     now = utcnow()
     async with db.execute(
         """INSERT INTO follower_state
@@ -257,10 +273,10 @@ async def mark_seen(did: str, rank: int, *, backfilled: bool = False) -> bool:
         (did, 1 if backfilled else 0, now, now, rank),
     ) as cur:
         if cur.rowcount:
-            return True
+            return "followed"
 
     async with db.execute(
-        "SELECT is_current, lost_at FROM follower_state WHERE did = ?", (did,)
+        "SELECT is_current FROM follower_state WHERE did = ?", (did,)
     ) as cur:
         row = await cur.fetchone()
 
@@ -272,24 +288,59 @@ async def mark_seen(did: str, rank: int, *, backfilled: bool = False) -> bool:
             WHERE did = ?""",
         (now, rank, did),
     )
-    return returning
+    return "returned" if returning else None
 
 
-async def bump_missed(dids: Iterable[str]) -> list[str]:
-    """Increment missed_sweeps for absent followers; return those now past the threshold."""
-    db = await _db()
-    dids = list(dids)
-    if not dids:
-        return []
-    await db.executemany(
-        "UPDATE follower_state SET missed_sweeps = missed_sweeps + 1 WHERE did = ?",
-        [(d,) for d in dids],
-    )
-    async with db.execute(
-        "SELECT did FROM follower_state WHERE is_current = 1 AND missed_sweeps >= ?",
-        (settings.departure_confirm_sweeps,),
-    ) as cur:
-        return [r["did"] for r in await cur.fetchall()]
+_FOLLOWER_BASELINE_KEY = "follower_baseline"
+
+
+async def follower_baseline_pending() -> bool:
+    return await get_meta(_FOLLOWER_BASELINE_KEY) == "importing"
+
+
+async def begin_follower_baseline() -> bool:
+    """Keep an initial full sweep a baseline import across failures and restarts."""
+    async with _write_transaction() as db:
+        state = await _get_meta(db, _FOLLOWER_BASELINE_KEY)
+        if state is None:
+            async with db.execute("""
+                SELECT EXISTS (SELECT 1 FROM follower_state)
+                    OR EXISTS (SELECT 1 FROM sync_runs
+                                WHERE kind = 'full' AND status = 'ok' AND completed = 1)
+            """) as cur:
+                established = (await cur.fetchone())[0]
+            state = "complete" if established else "importing"
+            await _set_meta(db, _FOLLOWER_BASELINE_KEY, state)
+    return state == "importing"
+
+
+async def record_follower_sightings(profiles: list[dict], start_rank: int, *,
+                                    backfilled: bool) -> tuple[int, int]:
+    """Apply a fetched page atomically and return (arrivals, returns)."""
+    arrivals = returns = 0
+    async with _write_transaction() as db:
+        for rank, profile in enumerate(profiles, start_rank):
+            did = profile.get("did")
+            if not did:
+                continue
+            async with db.execute("SELECT handle FROM actors WHERE did = ?", (did,)) as cur:
+                prior = await cur.fetchone()
+            await _upsert_actor(db, profile)
+            previous_handle = prior["handle"] if prior else None
+            handle = profile.get("handle")
+            if previous_handle and handle and previous_handle != handle:
+                await _add_event(db, did, "handle_changed", detail=f"{previous_handle} → {handle}")
+
+            movement = await _mark_seen(db, did, rank, backfilled=backfilled)
+            followed_by = (profile.get("viewer") or {}).get("followedBy")
+            if followed_by:
+                await _record_follow_date(db, did, followed_by)
+            if movement and not backfilled:
+                await _add_event(db, did, movement)
+                arrivals += movement == "followed"
+                returns += movement == "returned"
+    _clear_sweep_cache()
+    return arrivals, returns
 
 
 # ------------------------------------------------------- M9 ignore
@@ -433,12 +484,15 @@ async def ignored_count() -> int:
 
 async def record_follow_date(did: str, uri: str) -> bool:
     """Store the exact follow time decoded from a viewer.followedBy URI."""
+    return await _record_follow_date(await _db(), did, uri)
+
+
+async def _record_follow_date(db: aiosqlite.Connection, did: str, uri: str) -> bool:
     from sonde.api.tid import from_at_uri
 
     when = from_at_uri(uri)
     if when is None:
         return False
-    db = await _db()
     await db.execute(
         "UPDATE follower_state SET followed_at = ?, follow_uri = ? WHERE did = ?",
         (when.isoformat(timespec="seconds"), uri, did),
@@ -748,7 +802,8 @@ async def rescore_all() -> int:
     # The subject account can appear in its own follower list and in other
     # people's follow lists; it must not rank among its own followers.
     async with db.execute(
-        "SELECT a.* FROM actors a JOIN follower_state fs USING (did) "
+        "SELECT a.*, l.status AS known_coverage FROM actors a JOIN follower_state fs USING (did) "
+        "LEFT JOIN known_follower_lookups l USING (did) "
         "WHERE fs.is_current = 1 AND a.handle IS NOT ? AND a.did IS NOT ?",
         (settings.actor, await get_meta("subject_did")),
     ) as cur:
@@ -902,13 +957,12 @@ async def hydration_progress() -> dict:
     }
 
 
-async def pending_departures() -> list[str]:
+async def _pending_departures(db: aiosqlite.Connection) -> list[str]:
     """Followers already past the miss threshold, without incrementing anything.
 
     Used by the operator override on a halted sweep — re-incrementing there
     would penalise people a second time for the same absence.
     """
-    db = await _db()
     async with db.execute(
         "SELECT did FROM follower_state WHERE is_current = 1 AND missed_sweeps >= ?",
         (settings.departure_confirm_sweeps,),
@@ -919,7 +973,10 @@ async def pending_departures() -> list[str]:
 async def mark_departed(dids: Sequence[str], reason: str) -> None:
     # The bio sweep counts current followers only, so departures change it.
     _clear_sweep_cache()
-    db = await _db()
+    await _mark_departed(await _db(), dids, reason)
+
+
+async def _mark_departed(db: aiosqlite.Connection, dids: Sequence[str], reason: str) -> None:
     now = utcnow()
     await db.executemany(
         "UPDATE follower_state SET is_current = 0, lost_at = ? WHERE did = ?",
@@ -932,8 +989,50 @@ async def mark_departed(dids: Sequence[str], reason: str) -> None:
     )
 
 
+async def confirm_follower_departures(present: set[str], started_at: str) -> tuple[list[str], str]:
+    """Use a complete full sweep to confirm absences and publish their events."""
+    async with _write_transaction() as db:
+        # A concurrent head sweep may have seen someone after this full sweep
+        # started. Its newer sighting takes precedence over this absence.
+        async with db.execute(
+            "SELECT did, last_seen_at FROM follower_state WHERE is_current = 1"
+        ) as cur:
+            tracked = await cur.fetchall()
+        absent = [row["did"] for row in tracked
+                  if row["did"] not in present and row["last_seen_at"] < started_at]
+        await db.executemany(
+            "UPDATE follower_state SET missed_sweeps = missed_sweeps + 1 WHERE did = ?",
+            [(did,) for did in absent],
+        )
+        confirmed = await _pending_departures(db)
+        if len(confirmed) / max(len(tracked), 1) * 100 > settings.mass_departure_pct:
+            await _set_meta(db, "needs_review_count", str(len(confirmed)))
+            return [], "needs_review"
+        await _mark_departed(db, confirmed, "unknown")
+        await _set_meta(db, "needs_review_count", "")
+        await _set_meta(db, _FOLLOWER_BASELINE_KEY, "complete")
+    if confirmed:
+        _clear_sweep_cache()
+    return confirmed, "ok"
+
+
+async def accept_follower_departures() -> int:
+    """Apply the operator's override without counting the same absence twice."""
+    async with _write_transaction() as db:
+        confirmed = await _pending_departures(db)
+        await _mark_departed(db, confirmed, "unknown")
+        await _set_meta(db, "needs_review_count", "")
+    if confirmed:
+        _clear_sweep_cache()
+    return len(confirmed)
+
+
 async def add_event(did: str, event: str, reason: str | None = None, detail: str | None = None) -> None:
-    db = await _db()
+    await _add_event(await _db(), did, event, reason, detail)
+
+
+async def _add_event(db: aiosqlite.Connection, did: str, event: str,
+                     reason: str | None = None, detail: str | None = None) -> None:
     await db.execute(
         "INSERT INTO follow_events (did, event, reason, detail, detected_at) VALUES (?,?,?,?,?)",
         (did, event, reason, detail, utcnow()),
@@ -1096,16 +1195,23 @@ async def last_sync_summary() -> dict | None:
 
 async def set_meta(key: str, value: str) -> None:
     db = await _db()
+    await _set_meta(db, key, value)
+    await db.commit()
+
+
+async def _set_meta(db: aiosqlite.Connection, key: str, value: str) -> None:
     await db.execute(
         "INSERT INTO meta (key, value) VALUES (?,?) "
         "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
         (key, value),
     )
-    await db.commit()
 
 
 async def get_meta(key: str) -> str | None:
-    db = await _db()
+    return await _get_meta(await _db(), key)
+
+
+async def _get_meta(db: aiosqlite.Connection, key: str) -> str | None:
     async with db.execute("SELECT value FROM meta WHERE key = ?", (key,)) as cur:
         row = await cur.fetchone()
     return row["value"] if row else None
@@ -1324,6 +1430,7 @@ async def replace_my_follows(dids: Sequence[str], *, force: bool = False) -> Non
         "ON CONFLICT (did) DO UPDATE SET last_seen_at = excluded.last_seen_at",
         [(did, now, *created.get(did, (None, None))) for did in dids],
     )
+    await _set_meta(db, "my_follows_observed", now)
 
 
 async def mutual_count() -> int:
@@ -1341,10 +1448,11 @@ async def follower_detail(did: str) -> dict | None:
                   fs.backfilled, fs.list_rank, fs.lost_at, fs.missed_sweeps,
                   fs.ignored_at, fs.ignored_reason, fs.ignore_locked,
                   fs.followed_at, fs.follow_uri,
-                  (mf.did IS NOT NULL) AS is_mutual
+                  (mf.did IS NOT NULL) AS is_mutual, l.status AS known_coverage
              FROM actors a
              LEFT JOIN follower_state fs USING (did)
              LEFT JOIN my_follows mf USING (did)
+             LEFT JOIN known_follower_lookups l USING (did)
             WHERE a.did = ?""",
         (did,),
     ) as cur:
@@ -1353,6 +1461,11 @@ async def follower_detail(did: str) -> dict | None:
         return None
     out = _with_since(dict(row))
     out["components"] = json.loads(out.get("score_components") or "{}").get("components", [])
+    if out.pop("known_coverage") != "complete":
+        for component in out["components"]:
+            if component.get("source") == "knownFollowers (exact)":
+                component["source"] = "knownFollowers (lower bound)"
+                component["detail"] = "At least " + component["detail"]
     out["verification_records"] = json.loads(out.get("verifications") or "[]")
     # Parsed here too, not just in wikidata_matched(), or the detail page
     # renders the raw JSON string.
@@ -1709,7 +1822,10 @@ async def latest_interaction_at(direction: str | None = None) -> str | None:
     own newest row: the notifications check stores inbound rows between syncs,
     so a shared stop point would skip outbound posts made in the meantime.
     """
-    db = await _db()
+    return await _latest_interaction_at(await _db(), direction)
+
+
+async def _latest_interaction_at(db: aiosqlite.Connection, direction: str | None) -> str | None:
     sql = "SELECT MAX(occurred_at) AS m FROM interactions"
     params: tuple = ()
     if direction is not None:
@@ -1722,9 +1838,14 @@ async def latest_interaction_at(direction: str | None = None) -> str | None:
 
 async def record_interactions(rows: list[dict]) -> int:
     """Append-only. The API's retention window is finite; ours is not."""
-    if not rows:
-        return 0
     db = await _db()
+    if rows:
+        await _record_interactions(db, rows)
+        await db.commit()
+    return len(rows)
+
+
+async def _record_interactions(db: aiosqlite.Connection, rows: list[dict]) -> None:
     await db.executemany(
         """INSERT INTO interactions
              (did, direction, kind, uri, subject, thread, occurred_at)
@@ -1738,7 +1859,38 @@ async def record_interactions(rows: list[dict]) -> int:
           r.get("uri") or f"synthetic:{r['did']}:{r['kind']}:{r['occurred_at']}",
           r.get("subject"), r.get("thread"), r["occurred_at"]) for r in rows],
     )
-    await db.commit()
+
+
+async def initialize_interaction_marker(key: str, direction: str) -> str:
+    """Preserve legacy progress before a different scan can append newer rows."""
+    saved = await get_meta(key)
+    if saved is not None:
+        return saved
+    async with _write_transaction() as db:
+        saved = await _get_meta(db, key)
+        if saved is None:
+            saved = await _latest_interaction_at(db, direction) or ""
+            await _set_meta(db, key, saved)
+    return saved
+
+
+async def publish_interaction_scan(rows: list[dict], authors: dict[str, dict], *,
+                                   marker_key: str, marker: str | None,
+                                   coverage_key: str, previous_coverage: str | None,
+                                   coverage: str) -> int:
+    """Append events and persist the scan evidence in the same transaction."""
+    async with _write_transaction() as db:
+        for profile in authors.values():
+            await _upsert_actor(db, profile)
+        await _record_interactions(db, rows)
+        # A slow overlapping scan can still contribute new events, but must
+        # never move another scan's cursor or watermark backwards.
+        if await _get_meta(db, coverage_key) == previous_coverage:
+            await _set_meta(db, coverage_key, coverage)
+            if marker is not None:
+                await _set_meta(db, marker_key, marker)
+    if authors:
+        _clear_sweep_cache()
     return len(rows)
 
 
@@ -2539,49 +2691,50 @@ async def group_candidates(decided: bool | None = None,
 
 async def decide_candidate(candidate_id: int, accept: bool,
                            dids: list[str] | None = None) -> str | None:
-    """Accepting turns a candidate into a real group and populates it.
+    """Commit the decision and any accepted circle members together.
 
-    `dids` is the subset chosen on the preview page. Passing None keeps the
-    original behaviour — take everything the candidate matches — which is what
-    the one-click accept on the list page still does.
+    A supplied subset represents manual decisions. Without one, use the
+    evidence recorded by discovery just as the preview does.
     """
-    db = await _db()
-    async with db.execute(
-        "SELECT * FROM group_candidates WHERE id = ?", (candidate_id,)
-    ) as cur:
-        row = await cur.fetchone()
-    if row is None:
-        return None
+    async with _write_transaction() as db:
+        async with db.execute(
+            "SELECT * FROM group_candidates WHERE id = ?", (candidate_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return None
 
-    await db.execute(
-        "UPDATE group_candidates SET decided = ?, decided_at = ? WHERE id = ?",
-        (1 if accept else 0, utcnow(), candidate_id),
-    )
-    if not accept:
-        await db.commit()
-        return None
+        slug = None
+        if accept:
+            slug = slugify(row["label"])
+            await db.execute(
+                "INSERT INTO groups (slug, name, description, created_at) VALUES (?,?,?,?) "
+                "ON CONFLICT (slug) DO NOTHING",
+                (slug, row["label"], f"Discovered from {row['kind']}: {row['why']}", utcnow()),
+            )
+            group = await _circle_for_write(db, slug)
+            if group["archived_at"]:
+                # A candidate must not implicitly restore or modify an archived circle.
+                return None
 
-    slug = slugify(row["label"])
-    await db.execute(
-        "INSERT INTO groups (slug, name, description, created_at) VALUES (?,?,?,?) "
-        "ON CONFLICT (slug) DO NOTHING",
-        (slug, row["label"], f"Discovered from {row['kind']}: {row['why']}", utcnow()),
-    )
-    await db.commit()
+            group_id = group["id"]
+            if row["decided"] == 1:
+                return slug
+            if dids is not None:
+                for did in dids:
+                    await _add_circle_member(db, slug, did)
+            elif row["kind"] == "cluster":
+                await _apply_cluster_group(db, group_id, row["members"])
+            else:
+                await _apply_discovered_group(db, group_id, row["kind"], row["term"])
+        elif row["decided"] == 1:
+            return None
 
-    if dids is not None:
-        # A hand-picked subset. Everyone here was chosen by a person looking at
-        # the list, so they are `manual` and confirmed — the same standing as a
-        # tag applied anywhere else, and equally safe from the next classify run.
-        for did in dids:
-            await tag_actor(slug, did)
-    elif row["kind"] == "cluster":
-        # A cluster is not derived from a term, so there is no rule to re-run:
-        # the membership stored when it was proposed *is* the group.
-        await _apply_cluster_group(slug, row["members"])
-    else:
-        await _apply_discovered_group(slug, row["kind"], row["term"])
-    return slug
+        await db.execute(
+            "UPDATE group_candidates SET decided = ?, decided_at = ? WHERE id = ?",
+            (int(accept), utcnow(), candidate_id),
+        )
+        return slug
 
 
 CANDIDATE_SORTABLE = {
@@ -2668,42 +2821,29 @@ async def candidate_members(candidate_id: int, *, order: str = "influence",
             "order": order, "direction": direction}
 
 
-async def _apply_cluster_group(slug: str, members_json: str | None) -> int:
+async def _apply_cluster_group(db: aiosqlite.Connection, group_id: int,
+                               members_json: str | None) -> None:
     from sonde.groups import PROPAGATION
 
-    db = await _db()
-    async with db.execute("SELECT id FROM groups WHERE slug = ? AND archived_at IS NULL", (slug,)) as cur:
-        group = await cur.fetchone()
-    if group is None:
-        return 0
     try:
         members = json.loads(members_json or "[]")
     except (ValueError, TypeError):
-        return 0
+        return
 
     now = utcnow()
-    for did in members:
-        await db.execute(
-            """INSERT INTO group_members
-                 (group_id, did, tier, confidence, evidence, created_at)
-               VALUES (?,?,?,?,?,?)
-               ON CONFLICT (group_id, did) DO NOTHING""",
-            (group["id"], did, "cluster", PROPAGATION,
-             "clusters with this circle in the follow graph", now),
-        )
-    await db.commit()
-    return len(members)
+    await db.executemany(
+        """INSERT INTO group_members
+             (group_id, did, tier, confidence, evidence, created_at)
+           VALUES (?,?,?,?,?,?)
+           ON CONFLICT (group_id, did) DO NOTHING""",
+        [(group_id, did, "cluster", PROPAGATION,
+          "clusters with this circle in the follow graph", now) for did in members],
+    )
 
 
-async def _apply_discovered_group(slug: str, kind: str, term: str) -> int:
-    """Populate an accepted group using the rule that proposed it."""
-    db = await _db()
-    async with db.execute("SELECT id FROM groups WHERE slug = ? AND archived_at IS NULL", (slug,)) as cur:
-        group = await cur.fetchone()
-    if group is None:
-        return 0
-    group_id = group["id"]
-
+async def _apply_discovered_group(db: aiosqlite.Connection, group_id: int,
+                                  kind: str, term: str) -> None:
+    """Populate an accepted circle using the rule that proposed it."""
     matched = await _discovered_matches(kind, term)
     now = utcnow()
     await db.executemany(
@@ -2713,8 +2853,6 @@ async def _apply_discovered_group(slug: str, kind: str, term: str) -> int:
            ON CONFLICT (group_id, did) DO NOTHING""",
         [(group_id, did, "discovered", 0.8, evidence, now) for did, evidence in matched],
     )
-    await db.commit()
-    return len(matched)
 
 
 async def _discovered_matches(kind: str, term: str) -> list[tuple[str, str]]:
@@ -3029,13 +3167,14 @@ async def rename_group(slug: str, name: str) -> bool:
 
 
 async def archive_group(slug: str, archived: bool = True) -> bool:
-    """Delete is archive: memberships are preserved and it can come back."""
-    db = await _db()
-    cur = await db.execute(
-        "UPDATE groups SET archived_at = ? WHERE slug = ?",
-        (utcnow() if archived else None, slug))
-    await db.commit()
-    return bool(cur.rowcount)
+    """Archive or restore a circle. A merged circle cannot be restored."""
+    async with _write_transaction() as db:
+        async with db.execute(
+            """UPDATE groups SET archived_at = ?
+               WHERE slug = ? AND (? OR merged_into IS NULL)""",
+            (utcnow() if archived else None, slug, archived),
+        ) as cur:
+            return bool(cur.rowcount)
 
 
 async def merge_groups(source_slug: str, target_slug: str) -> dict:
@@ -3060,49 +3199,44 @@ async def merge_groups(source_slug: str, target_slug: str) -> dict:
     if source_slug == target_slug:
         return {"status": "same-group", "moved": 0}
 
-    db = await _db()
-    async with db.execute(
-        "SELECT slug, id, archived_at FROM groups WHERE slug IN (?,?)",
-        (source_slug, target_slug),
-    ) as cur:
-        found = {r["slug"]: dict(r) for r in await cur.fetchall()}
-    source, target = found.get(source_slug), found.get(target_slug)
-    if source is None or target is None:
-        return {"status": "unknown-group", "moved": 0}
-    if target["archived_at"]:
-        return {"status": "target-archived", "moved": 0}
+    async with _write_transaction() as db:
+        async with db.execute(
+            "SELECT slug, id, archived_at FROM groups WHERE slug IN (?,?)",
+            (source_slug, target_slug),
+        ) as cur:
+            found = {r["slug"]: dict(r) for r in await cur.fetchall()}
+        source, target = found.get(source_slug), found.get(target_slug)
+        if source is None or target is None:
+            return {"status": "unknown-group", "moved": 0}
+        if target["archived_at"]:
+            return {"status": "target-archived", "moved": 0}
 
-    async with db.execute(
-        """SELECT did, tier, confidence, evidence, source_url
-             FROM group_members
-            WHERE group_id = ? AND COALESCE(confirmed, 1) = 1""",
-        (source["id"],),
-    ) as cur:
-        members = [dict(r) for r in await cur.fetchall()]
+        async with db.execute(
+            """SELECT COUNT(*) FROM group_members
+                WHERE group_id = ? AND COALESCE(confirmed, 1) = 1""",
+            (source["id"],),
+        ) as cur:
+            considered = (await cur.fetchone())[0]
 
-    now = utcnow()
-    moved = 0
-    for member in members:
-        # DO NOTHING covers both cases the docstring names at once: an existing
-        # row on the target is left exactly as it is, whether it says the person
-        # is a member or says a human removed them.
-        result = await db.execute(
+        now = utcnow()
+        # Conflicts keep the target's existing evidence or explicit removal.
+        async with db.execute(
             """INSERT INTO group_members
                  (group_id, did, tier, confidence, evidence, source_url, created_at)
-               VALUES (?,?,?,?,?,?,?)
+               SELECT ?, did, tier, confidence, evidence, source_url, ?
+                 FROM group_members
+                WHERE group_id = ? AND COALESCE(confirmed, 1) = 1
                ON CONFLICT (group_id, did) DO NOTHING""",
-            (target["id"], member["did"], member["tier"], member["confidence"],
-             member["evidence"], member["source_url"], now),
-        )
-        moved += result.rowcount or 0
+            (target["id"], now, source["id"]),
+        ) as cur:
+            moved = cur.rowcount
 
-    await db.execute(
-        "UPDATE groups SET archived_at = ?, merged_into = ? WHERE slug = ?",
-        (now, target_slug, source_slug),
-    )
-    await db.commit()
-    return {"status": "merged", "moved": moved,
-            "considered": len(members), "target": target_slug}
+        await db.execute(
+            "UPDATE groups SET archived_at = ?, merged_into = ? WHERE slug = ?",
+            (now, target_slug, source_slug),
+        )
+        return {"status": "merged", "moved": moved,
+                "considered": considered, "target": target_slug}
 
 
 async def group_overlaps(min_shared: int = 1, limit: int = 40) -> list[dict]:
@@ -3314,77 +3448,104 @@ async def group_members(slug: str, limit: int = 200, *, order: str = "influence"
 
 
 async def save_known_followers(did: str, known_dids: Sequence[str]) -> int:
-    """Replace who we both know for one follower.
-
-    Wholesale, not merged: the answer is a snapshot of a live graph, and a
-    stale row that nobody follows any more is worse than no row.
-    """
+    """Save a supplied, complete list of named witnesses."""
     db = await _db()
+    saved = await _save_known_followers(db, did, known_dids, "complete")
+    await db.commit()
+    return saved
+
+
+async def publish_known_followers(did: str, known_dids: Sequence[str], *,
+                                  status: str, scored_count: int | None) -> None:
+    """Publish a named lookup's coverage, edges and usable scoring count together."""
+    async with _write_transaction() as db:
+        await _save_known_followers(db, did, known_dids, status)
+        if scored_count is not None:
+            await _record_exact_affinity(db, did, scored_count)
+
+
+async def _save_known_followers(db: aiosqlite.Connection, did: str, known_dids: Sequence[str],
+                               status: str) -> int:
     now = utcnow()
+    witnesses = list(dict.fromkeys(source for source in known_dids if source and source != did))
     await db.execute("DELETE FROM known_followers WHERE did = ?", (did,))
     await db.executemany(
-        "INSERT INTO known_followers (did, known_did, fetched_at) VALUES (?,?,?) "
-        "ON CONFLICT (did, known_did) DO NOTHING",
-        [(did, k, now) for k in known_dids],
+        "INSERT INTO known_followers (did, known_did, fetched_at) VALUES (?,?,?)",
+        [(did, source, now) for source in witnesses],
     )
-    await db.commit()
-    return len(known_dids)
+    await db.execute(
+        """INSERT INTO known_follower_lookups (did, status, fetched_at) VALUES (?,?,?)
+           ON CONFLICT (did) DO UPDATE SET status = excluded.status,
+                                          fetched_at = excluded.fetched_at""",
+        (did, status, now),
+    )
+    return len(witnesses)
 
 
 async def shared_connections(did: str, limit: int = 60) -> dict:
-    """People you follow who also follow this person.
-
-    Two sources, and which one answered matters enough to return it rather than
-    blur them. `getKnownFollowers` is exact and complete but costs API calls and
-    needs auth, so it only exists where the relevance job has been. The affinity
-    index approximates the same relation for free from public data — but it is
-    drawn from a sample of the accounts you follow, so it can only ever say "at
-    least these", never "these".
-
-    Saying which is which is the whole point. A partial list presented as
-    complete invites the conclusion that you share nobody with someone you
-    actually share thirty with.
-    """
+    """Return the best available witness evidence for a person's detail page."""
     db = await _db()
     async with db.execute(
-        "SELECT COUNT(*) FROM known_followers WHERE did = ?", (did,)) as cur:
-        exact_total = (await cur.fetchone())[0]
+        """WITH measurement AS (
+               SELECT l.status, l.fetched_at, a.affinity_exact, a.affinity_sampled,
+                      (SELECT COUNT(*) FROM my_follows) AS follows_total,
+                      (EXISTS (SELECT 1 FROM meta WHERE key = 'my_follows_observed')
+                       OR EXISTS (SELECT 1 FROM sync_runs WHERE kind = 'follows'
+                                     AND status = 'ok' AND completed = 1)) AS knows_follows
+                 FROM (SELECT :did AS did)
+                 LEFT JOIN known_follower_lookups l USING (did)
+                 LEFT JOIN actors a USING (did)
+           ), sample AS (
+               SELECT COUNT(*) AS sources, MAX(s.fetched_at) AS sampled_at
+                 FROM affinity_sources s LEFT JOIN my_follows f USING (did)
+                WHERE f.did IS NOT NULL OR NOT (SELECT knows_follows FROM measurement)
+           )
+           SELECT m.*, s.*, e.source_did AS did, a.handle, a.display_name, a.avatar_url,
+                  a.followers_count, a.influence_score, a.verified_status,
+                  e.named, e.sampled, e.named_at, a.did IS NOT NULL AS resolved,
+                  mf.did IS NOT NULL AS is_mutual,
+                  CASE WHEN mf.did IS NOT NULL THEN 1 WHEN m.knows_follows THEN 0
+                       ELSE (SELECT event FROM follow_events
+                              WHERE did = e.source_did
+                                AND event IN ('followed_back', 'unfollowed_back')
+                              ORDER BY id DESC LIMIT 1) IS NOT 'unfollowed_back'
+                   END AS eligible
+             FROM measurement m CROSS JOIN sample s
+             LEFT JOIN shared_connection_evidence e ON e.did = :did
+             LEFT JOIN actors a ON a.did = e.source_did
+             LEFT JOIN my_follows mf ON mf.did = e.source_did
+            ORDER BY a.influence_score DESC NULLS LAST, a.handle, e.source_did""",
+        {"did": did},
+    ) as cur:
+        rows = await cur.fetchall()
+    measurement = rows[0]
+    sightings = [row for row in rows if row["did"] is not None]
 
-    if exact_total:
-        sql = """SELECT a.did, a.handle, a.display_name, a.avatar_url,
-                        a.followers_count, a.influence_score, a.verified_status,
-                        (mf.did IS NOT NULL) AS is_mutual
-                   FROM known_followers k
-                   JOIN actors a ON a.did = k.known_did
-                   LEFT JOIN my_follows mf ON mf.did = a.did
-                  WHERE k.did = ?
-                  ORDER BY a.influence_score DESC NULLS LAST, a.handle LIMIT ?"""
-        total, exact = exact_total, True
-    else:
-        sql = """SELECT a.did, a.handle, a.display_name, a.avatar_url,
-                        a.followers_count, a.influence_score, a.verified_status,
-                        (mf.did IS NOT NULL) AS is_mutual
-                   FROM affinity_edges e
-                   JOIN actors a ON a.did = e.source_did
-                   LEFT JOIN my_follows mf ON mf.did = a.did
-                  WHERE e.did = ?
-                  ORDER BY a.influence_score DESC NULLS LAST, a.handle LIMIT ?"""
-        async with db.execute(
-            "SELECT COUNT(*) FROM affinity_edges WHERE did = ?", (did,)) as cur:
-            total = (await cur.fetchone())[0]
-        exact = False
-
-    async with db.execute(sql, (did, limit)) as cur:
-        people = [dict(r) for r in await cur.fetchall()]
-
-    # Some sources are known only as a DID — the affinity sweep records the edge
-    # without necessarily having hydrated that account. Counting them keeps the
-    # total honest against the list actually shown.
-    return {"people": people, "total": total, "exact": exact,
-            "unresolved": max(total - len(people), 0) if total <= limit else 0,
-            "sampled_sources": await _scalar(
-                "SELECT COUNT(*) FROM affinity_sources") or 0,
-            "follows_total": await _scalar("SELECT COUNT(*) FROM my_follows") or 0}
+    named_status = measurement["status"]
+    if named_status == "complete" and any(row["named"] and not row["eligible"] for row in sightings):
+        named_status = "stale"
+    elif named_status is None and (measurement["affinity_exact"] is not None
+                                   or any(row["named"] for row in sightings)):
+        named_status = "legacy"
+    exact = named_status == "complete"
+    selected = [row for row in sightings if row["eligible"] and (row["named"] or not exact)]
+    people = [{key: row[key] for key in (
+        "did", "handle", "display_name", "avatar_url", "followers_count",
+        "influence_score", "verified_status", "is_mutual", "named", "sampled",
+    )} for row in selected if row["resolved"]][:limit]
+    return {
+        "people": people, "total": len(selected), "exact": exact,
+        "unresolved": sum(not r["resolved"] for r in selected),
+        "named_status": named_status,
+        "named_at": measurement["fetched_at"] or max(
+            (row["named_at"] for row in sightings if row["named_at"]), default=None
+        ),
+        "sampled": measurement["affinity_sampled"] is not None or any(
+            row["sampled"] for row in selected
+        ),
+        "sampled_sources": measurement["sources"], "sampled_at": measurement["sampled_at"],
+        "follows_total": measurement["follows_total"],
+    }
 
 
 async def tags_for_many(dids: Sequence[str]) -> dict[str, list[dict]]:
@@ -3413,7 +3574,10 @@ async def tags_for_many(dids: Sequence[str]) -> dict[str, list[dict]]:
 
 
 async def groups_for(did: str) -> list[dict]:
-    db = await _db()
+    return await _groups_for(await _db(), did)
+
+
+async def _groups_for(db: aiosqlite.Connection, did: str) -> list[dict]:
     async with db.execute(
         """SELECT g.slug, g.name, m.tier, m.confidence, m.evidence, m.confirmed
              FROM group_members m JOIN groups g ON g.id = m.group_id
@@ -3435,56 +3599,72 @@ async def review_group_member(group_slug: str, did: str, confirmed: bool) -> Non
     await db.commit()
 
 
-async def tag_actor(slug: str, did: str) -> bool:
-    """Hand-tag one person. False if the tag is missing or archived.
+async def _circle_for_write(db: aiosqlite.Connection, slug: str) -> aiosqlite.Row | None:
+    async with db.execute("SELECT id, archived_at FROM groups WHERE slug = ?", (slug,)) as cur:
+        return await cur.fetchone()
 
-    Three cases, and the middle one is the subtle one. Tagging someone the
-    machine already proposed *confirms* the existing row rather than replacing
-    it: agreeing with a rule is not the same as overruling it, and overwriting
-    tier and evidence would discard the reason they are in the group at all.
-    """
+
+async def _add_circle_member(db: aiosqlite.Connection, slug: str, did: str) -> bool:
+    """Confirm an existing proposal while retaining its membership evidence."""
     from sonde.groups import MANUAL
 
-    db = await _db()
-    async with db.execute(
-        "SELECT id FROM groups WHERE slug = ? AND archived_at IS NULL", (slug,)
-    ) as cur:
-        group = await cur.fetchone()
-    if group is None:
-        return False
-
     now = utcnow()
-    await db.execute(
+    async with db.execute(
         """INSERT INTO group_members
              (group_id, did, tier, confidence, evidence, confirmed,
               created_at, decided_at)
-           VALUES (?,?,?,?,?,1,?,?)
+           SELECT id, ?, 'manual', ?, 'tagged by hand', 1, ?, ?
+             FROM groups WHERE slug = ? AND archived_at IS NULL
            ON CONFLICT (group_id, did) DO UPDATE SET
              confirmed = 1, decided_at = excluded.decided_at""",
-        (group["id"], did, "manual", MANUAL, "tagged by hand", now, now),
-    )
+        (did, MANUAL, now, now, slug),
+    ) as cur:
+        return bool(cur.rowcount)
+
+
+async def _remove_circle_member(db: aiosqlite.Connection, slug: str, did: str) -> bool:
+    """Keep the removal on an existing row so automatic grouping respects it."""
+    async with db.execute(
+        """UPDATE group_members SET confirmed = 0, decided_at = ?
+           WHERE did = ? AND group_id = (
+               SELECT id FROM groups WHERE slug = ? AND archived_at IS NULL)""",
+        (utcnow(), did, slug),
+    ) as cur:
+        return bool(cur.rowcount)
+
+
+async def tag_actor(slug: str, did: str) -> bool:
+    """Hand-tag one person. False if the circle is missing or archived."""
+    db = await _db()
+    added = await _add_circle_member(db, slug, did)
     await db.commit()
-    return True
+    return added
 
 
 async def untag_actor(slug: str, did: str) -> bool:
-    """`confirmed = 0`, whatever the row's origin. False if there was no row.
-
-    Existing rows only. This is undo, not a pre-emptive block: removing a tag
-    from people who never had it must not write tombstones, or a rule that
-    legitimately matches one of them tomorrow would be silently suppressed
-    forever.
-    """
+    """Remove an existing membership. False if there was no active circle or row."""
     db = await _db()
-    cur = await db.execute(
-        """UPDATE group_members SET confirmed = 0, decided_at = ?
-            WHERE did = ? AND group_id = (
-                  SELECT id FROM groups
-                   WHERE slug = ? AND archived_at IS NULL)""",
-        (utcnow(), did, slug),
-    )
+    removed = await _remove_circle_member(db, slug, did)
     await db.commit()
-    return bool(cur.rowcount)
+    return removed
+
+
+async def set_circle_membership(slug: str, did: str, *, member: bool) -> dict:
+    """Apply a membership decision and report the result of this transaction."""
+    async with _write_transaction() as db:
+        group = await _circle_for_write(db, slug)
+        if group is None:
+            return {"status": "missing"}
+        if group["archived_at"]:
+            return {"status": "archived"}
+
+        before = {circle["slug"] for circle in await _groups_for(db, did)}
+        if member:
+            await _add_circle_member(db, slug, did)
+        else:
+            await _remove_circle_member(db, slug, did)
+        after = [circle["slug"] for circle in await _groups_for(db, did)]
+        return {"status": "ok", "circles": after, "changed": (slug in after) != (slug in before)}
 
 
 async def tag_actors(slug: str, dids: list[str], *, add: bool) -> int:
@@ -3596,40 +3776,27 @@ async def choose_affinity_sources(
         return [dict(r) for r in await cur.fetchall()]
 
 
-async def record_affinity_source(
-    did: str, handle: str | None, follows_count: int | None,
-    weight: float, is_verified: bool, pages: int,
+async def publish_affinity_sample(
+    followers: set[str], scores: dict[str, float], verified_hits: dict[str, int],
+    edges: list[tuple[str, str]],
+    sources: list[tuple[str, str | None, int | None, float, int, int]],
 ) -> None:
-    db = await _db()
-    await db.execute(
-        """INSERT INTO affinity_sources
-             (did, handle, follows_count, weight, is_verified, pages_fetched, fetched_at)
-           VALUES (?,?,?,?,?,?,?)
-           ON CONFLICT (did) DO UPDATE SET
-             follows_count = excluded.follows_count, weight = excluded.weight,
-             is_verified = excluded.is_verified, pages_fetched = excluded.pages_fetched,
-             fetched_at = excluded.fetched_at""",
-        (did, handle, follows_count, weight, int(is_verified), pages, utcnow()),
-    )
-
-
-async def store_affinity(scores: dict[str, float], verified_hits: dict[str, int]) -> int:
-    """Write the index results. Zero is a real value — it means 'measured, none'."""
-    db = await _db()
-    await db.execute(
-        "UPDATE actors SET affinity_sampled = 0, verified_affinity = 0 "
-        "WHERE did IN (SELECT did FROM follower_state WHERE is_current = 1)"
-    )
-    await db.executemany(
-        "UPDATE actors SET affinity_sampled = ? WHERE did = ?",
-        [(round(v, 2), d) for d, v in scores.items()],
-    )
-    await db.executemany(
-        "UPDATE actors SET verified_affinity = ? WHERE did = ?",
-        [(v, d) for d, v in verified_hits.items()],
-    )
-    await db.commit()
-    return len(scores)
+    """Publish the measured population, sampled edges and source roster together."""
+    now = utcnow()
+    async with _write_transaction() as db:
+        await db.executemany(
+            "UPDATE actors SET affinity_sampled = ?, verified_affinity = ? WHERE did = ?",
+            [(round(scores.get(did, 0), 2), verified_hits.get(did, 0), did)
+             for did in followers],
+        )
+        await _replace_affinity_edges(db, edges)
+        await db.execute("DELETE FROM affinity_sources")
+        await db.executemany(
+            """INSERT INTO affinity_sources
+                 (did, handle, follows_count, weight, is_verified, pages_fetched, fetched_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            [(*source, now) for source in sources],
+        )
 
 
 async def apply_wikidata(mapping: dict[str, dict]) -> int:
@@ -3773,7 +3940,10 @@ async def relevance_targets(limit: int = 1000) -> list[str]:
 
 
 async def record_exact_affinity(did: str, count: int) -> None:
-    db = await _db()
+    await _record_exact_affinity(await _db(), did, count)
+
+
+async def _record_exact_affinity(db: aiosqlite.Connection, did: str, count: int) -> None:
     await db.execute(
         "UPDATE actors SET affinity_exact = ?, enriched_at = ? WHERE did = ?",
         (count, utcnow(), did),
@@ -3807,13 +3977,17 @@ async def affinity_agreement() -> dict | None:
 
 async def store_affinity_edges(edges: list[tuple[str, str]]) -> int:
     db = await _db()
+    await _replace_affinity_edges(db, edges)
+    await db.commit()
+    return len(edges)
+
+
+async def _replace_affinity_edges(db: aiosqlite.Connection, edges: list[tuple[str, str]]) -> None:
     await db.execute("DELETE FROM affinity_edges")
     await db.executemany(
         "INSERT INTO affinity_edges (source_did, did) VALUES (?,?) "
         "ON CONFLICT DO NOTHING", edges,
     )
-    await db.commit()
-    return len(edges)
 
 
 async def propagate_groups(min_seeds: int = 3, min_lift: float = 1.6,

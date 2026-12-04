@@ -1,6 +1,9 @@
 """M25 — groups as tags: hand decisions outrank every job."""
 
 import dataclasses
+import sqlite3
+
+import pytest
 
 from sonde.db import store
 
@@ -1776,3 +1779,43 @@ async def test_shared_connections_are_ranked_by_influence(db):
     people = (await store.shared_connections("did:plc:them"))["people"]
 
     assert [p["did"] for p in people] == ["did:plc:high", "did:plc:low"]
+
+
+async def test_a_merged_circle_cannot_be_restored_from_the_page_or_store(db, client):
+    await store.create_group("Old circle")
+    await store.create_group("New circle")
+    await store.merge_groups("old-circle", "new-circle")
+
+    assert 'action="/circles/old-circle/archive?undo=true"' not in client.get("/circles").text
+    client.post("/circles/old-circle/archive?undo=true", follow_redirects=False)
+    assert await store.archive_group("old-circle", archived=False) is False
+    assert [circle["slug"] for circle in await store.group_names()] == ["new-circle"]
+
+
+async def test_failed_circle_acceptance_preserves_the_candidate_for_retry(db, client):
+    from tests.test_groups import add
+
+    first, second = "did:plc:first", "did:plc:second"
+    await add(first, is_verified=True)
+    await add(second, is_verified=True)
+    candidate = await seed_cluster([first, second], "Retry circle")
+    conn = await store.connect()
+    await conn.execute("""
+        CREATE TRIGGER reject_second_member BEFORE INSERT ON group_members
+        WHEN NEW.did = 'did:plc:second'
+        BEGIN SELECT RAISE(ABORT, 'test membership write failure'); END
+    """)
+    await conn.commit()
+
+    with pytest.raises(sqlite3.IntegrityError, match="test membership write failure"):
+        client.post(f"/circles/discover/{candidate}?accept=true",
+                    data={"subset": "yes", "did": [first, second]})
+    assert "retry-circle" not in {circle["slug"] for circle in await store.group_names()}
+    assert [item["id"] for item in await store.group_candidates()] == [candidate]
+
+    await conn.execute("DROP TRIGGER reject_second_member")
+    await conn.commit()
+    response = client.post(f"/circles/discover/{candidate}?accept=true",
+                           data={"subset": "yes", "did": [first, second]}, follow_redirects=False)
+    assert response.status_code == 303
+    assert {member["did"] for member in await store.group_members("retry-circle")} == {first, second}

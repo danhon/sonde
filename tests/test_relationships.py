@@ -13,7 +13,7 @@ from sonde.api import auth as auth_module
 from sonde.api.client import BlueskyClient
 from sonde.db import store
 from sonde.relationships import KIND_WEIGHT, summarise
-from sonde.sync import interactions as ix
+from sonde.sync import interactions as ix, notifications
 from tests.fakes import actor, routed
 
 NOW = datetime(2026, 7, 27, tzinfo=timezone.utc)
@@ -313,3 +313,86 @@ async def test_my_replies_become_outbound_interactions(db, authed):
     rows = await store.interactions_for("did:plc:them")
     assert rows[0]["direction"] == "outbound"
     assert rows[0]["kind"] == "reply"
+
+
+def _dated_like(label, day):
+    return {"reason": "like", "indexedAt": f"2026-07-{day:02}T00:00:00.000Z",
+            "author": actor("did:plc:reader"), "uri": f"at://liked/{label}"}
+
+
+def _paged_interaction_client(pages, requests):
+    def list_notifications(request):
+        cursor = request.url.params.get("cursor")
+        requests.append(cursor)
+        page = pages[cursor]
+        return page if isinstance(page, httpx.Response) else httpx.Response(200, json=page)
+
+    return BlueskyClient("https://fake", per_second=1000, max_retries=0, transport=routed({
+        "app.bsky.notification.listNotifications": list_notifications,
+        "app.bsky.feed.getAuthorFeed": lambda request: httpx.Response(200, json={"feed": []}),
+        "app.bsky.actor.getProfiles": lambda request: httpx.Response(200, json={"profiles": []}),
+    }))
+
+
+async def test_capped_interaction_walk_resumes_with_same_budget_across_restart(db, authed):
+    boundary = _dated_like("boundary", 23)
+    await store.set_meta(ix.INBOUND_SYNCED_KEY, boundary["indexedAt"])
+    pages = {
+        None: {"notifications": [_dated_like("first", 25)], "cursor": "second"},
+        "second": {"notifications": [_dated_like("tied-a", 23)], "cursor": "third"},
+        "third": {"notifications": [_dated_like("tied-b", 23), _dated_like("older", 22)]},
+    }
+    requests = []
+    for expected in ("capped", "capped", "boundary"):
+        async with _paged_interaction_client(pages, requests) as client:
+            result = await ix.sync(client, max_pages=1)
+        assert result["coverage"]["inbound"] == expected
+        if expected == "capped":
+            assert await store.get_meta(ix.INBOUND_SYNCED_KEY) == boundary["indexedAt"]
+        await store.close()
+        await store.connect()
+
+    assert requests == [None, "second", "third"]
+    rows = await store.interactions_for("did:plc:reader")
+    assert {r["uri"] for r in rows} == {"at://liked/first", "at://liked/tied-a", "at://liked/tied-b"}
+
+
+async def test_light_notifications_do_not_advance_a_capped_backstop(db, authed):
+    await store.set_meta(ix.INBOUND_SYNCED_KEY, _dated_like("boundary", 23)["indexedAt"])
+    pages = {
+        None: {"notifications": [_dated_like("first", 25)], "cursor": "past"},
+        "past": {"notifications": [], "cursor": "after-empty"},
+        "after-empty": {"notifications": [_dated_like("older", 24)]},
+    }
+    requests = []
+    async with _paged_interaction_client(pages, requests) as client:
+        assert (await ix.sync(client, max_pages=1))["coverage"]["inbound"] == "capped"
+        pages[None] = {"notifications": [_dated_like("latest", 26)]}
+        assert (await notifications.check_notifications(client))["coverage"] == "end"
+        assert (await ix.sync(client, max_pages=1))["coverage"]["inbound"] == "capped"
+        assert (await ix.sync(client, max_pages=1))["coverage"]["inbound"] == "gap"
+    assert requests == [None, None, "past", "after-empty"]
+    rows = await store.interactions_for("did:plc:reader")
+    assert {r["uri"] for r in rows} == {"at://liked/first", "at://liked/latest", "at://liked/older"}
+
+
+@pytest.mark.parametrize("bad_page", [
+    {"notifications": [], "cursor": "past"},
+    {"notifications": [], "cursor": 123},
+    httpx.Response(400, json={"error": "InvalidCursor"}),
+])
+async def test_invalid_cursor_never_claims_coverage_can_restart(db, authed, bad_page):
+    marker = _dated_like("boundary", 23)["indexedAt"]
+    await store.set_meta(ix.INBOUND_SYNCED_KEY, marker)
+    pages = {
+        None: {"notifications": [_dated_like("first", 25)], "cursor": "past"},
+        "past": bad_page,
+    }
+    requests = []
+    async with _paged_interaction_client(pages, requests) as client:
+        assert (await ix.sync(client, max_pages=1))["coverage"]["inbound"] == "capped"
+        assert (await ix.sync(client, max_pages=1))["coverage"]["inbound"] == "invalid_cursor"
+        assert await store.get_meta(ix.INBOUND_SYNCED_KEY) == marker
+        pages[None] = {"notifications": [_dated_like("first", 25), _dated_like("prior", 22)]}
+        assert (await ix.sync(client, max_pages=1))["coverage"]["inbound"] == "boundary"
+    assert requests == [None, "past", None]

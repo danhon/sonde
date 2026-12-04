@@ -60,9 +60,8 @@ SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-se
 AVATAR = 44
 
 # Bluesky's verified badge, drawn here rather than fetched: an email may not
-# load a remote icon, and the check is one shared picture per message, not one
-# per person. Two parts, not one: a 28px PNG shown at 14px, so a retina screen
-# has something to draw.
+# load a remote icon. One shared 28px PNG per message is displayed at 14px
+# for high-density screens.
 CHECK_CID = "check@sonde"
 CHECK_PX = 28
 CHECK_SHOWN = 14
@@ -88,15 +87,18 @@ def check_png() -> bytes:
         fill="white", width=int(size * 0.11), joint="curve",
     )
     out = io.BytesIO()
-    image.save(out, "PNG", optimize=True)
+    image.resize((CHECK_PX, CHECK_PX), Image.Resampling.LANCZOS).save(
+        out, "PNG", optimize=True
+    )
     return out.getvalue()
 
 
 def _check() -> str:
-    # Kept terse on purpose: this repeats once per person, and the whole
-    # message has a Gmail-clip budget.
+    # Apple Mail's PDF export rendered the badge at its intrinsic size when
+    # the dimensions were supplied only as HTML attributes.
     return (f'<img src="cid:{CHECK_CID}" width="{CHECK_SHOWN}" height="{CHECK_SHOWN}" '
-            f'alt="verified" style="vertical-align:middle;margin-left:4px;">')
+            f'alt="verified" style="width:{CHECK_SHOWN}px;height:{CHECK_SHOWN}px;'
+            f'vertical-align:middle;margin-left:4px;">')
 
 
 def cid_for(did: str) -> str:
@@ -144,20 +146,20 @@ def _bio(row: dict) -> str:
 
 
 def person_row(row: dict, images: dict[str, bytes], *, fact: str,
-               compact: bool = False) -> str:
+               compact: bool = False, compact_href: str | None = None) -> str:
     """One person: picture, name, what they did and why it mattered.
 
     `compact` is the digest's row: no bio line, and the name itself is the
     link, because a digest can list seventy-five people and still has to fit
     under Gmail's clip. The fuller row is the alert's: fewer people, more room.
+    A compact row can link to a specific event with `compact_href`.
     """
     handle = row.get("handle") or row.get("did", "")
     name = row.get("display_name") or f"@{handle}"
     href = f"https://{settings.service_host}/followers/{row.get('did', '')}"
     if compact:
-        name_html = (f'<a href="{escape(href, quote=True)}" '
-                     f'style="color:{INK};text-decoration:none;">{escape(name)}</a>'
-                     if row.get("did") else escape(name))
+        name_href = compact_href or (href if row.get("did") else None)
+        name_html = _link(name_href, name, color=INK) if name_href else escape(name)
         tail = ""
     else:
         name_html = escape(name)

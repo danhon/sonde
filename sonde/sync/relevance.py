@@ -21,6 +21,7 @@ which is a fact worth surfacing rather than hiding.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 from sonde.api.auth import authenticator
 from sonde.api.client import BlueskyClient
@@ -36,37 +37,58 @@ PAGE_SIZE = 100
 MAX_PAGES = -(-AFFINITY_EXACT_FULL // PAGE_SIZE) + 1
 
 
-async def known_followers(client: BlueskyClient, did: str) -> tuple[int, list[str]]:
-    """Who you and this actor both know: the count, and who they are.
+@dataclass(frozen=True)
+class KnownFollowers:
+    dids: list[str]
+    status: str
 
-    The count is capped at the point where more stops changing the score, so
-    the DIDs are capped with it — this is the same walk, not a second one.
 
-    The profiles were always being fetched and thrown away; only the length of
-    the array was kept. Returning them costs nothing and is the difference
-    between "you share 31 people" and being able to see which.
-    """
-    total = 0
-    dids: list[str] = []
+async def known_followers(client: BlueskyClient, did: str) -> KnownFollowers:
+    """Collect named witnesses and record whether Bluesky's cursor ran out."""
+    dids: dict[str, None] = {}
     cursor: str | None = None
+    seen_cursors: set[str] = set()
+    incomplete_page = False
     for _ in range(MAX_PAGES):
         params: dict[str, object] = {"actor": did, "limit": PAGE_SIZE}
         if cursor:
             params["cursor"] = cursor
         data = await client.xrpc("app.bsky.graph.getKnownFollowers", params, authed=True)
-        followers = data.get("followers") or []
-        total += len(followers)
-        dids.extend(f["did"] for f in followers if f.get("did"))
+        followers = data.get("followers")
+        if not isinstance(followers, list):
+            return KnownFollowers(list(dids), "partial")
+        for follower in followers:
+            witness = follower.get("did") if isinstance(follower, dict) else None
+            if not isinstance(witness, str) or not witness:
+                incomplete_page = True
+            elif witness != did:
+                dids[witness] = None
         cursor = data.get("cursor")
-        if not cursor or total >= AFFINITY_EXACT_FULL:
+        if cursor is None or cursor == "":
+            return KnownFollowers(list(dids), "partial" if incomplete_page else "complete")
+        if not isinstance(cursor, str) or cursor in seen_cursors:
+            return KnownFollowers(list(dids), "partial")
+        if len(dids) >= AFFINITY_EXACT_FULL:
             break
-    return total, dids
+        seen_cursors.add(cursor)
+    return KnownFollowers(list(dids), "capped")
 
 
 async def known_follower_count(client: BlueskyClient, did: str) -> int | None:
-    """Just the count. Kept for callers that only score."""
-    total, _ = await known_followers(client, did)
-    return total
+    """Count the observed witnesses, up to the scoring cap."""
+    return len((await known_followers(client, did)).dids)
+
+
+async def refresh_known_followers(client: BlueskyClient, did: str) -> None:
+    await _publish_known_followers(did, await known_followers(client, did))
+
+
+async def _publish_known_followers(did: str, lookup: KnownFollowers) -> None:
+    total = len(lookup.dids)
+    # A lower bound at or above saturation supplies the same score as a
+    # complete count. Below saturation, uncertain coverage supplies no score.
+    scored = total if lookup.status == "complete" or total >= AFFINITY_EXACT_FULL else None
+    await store.publish_known_followers(did, lookup.dids, status=lookup.status, scored_count=scored)
 
 
 async def enrich(client: BlueskyClient | None = None, *, limit: int | None = None) -> dict:
@@ -100,15 +122,12 @@ async def enrich(client: BlueskyClient | None = None, *, limit: int | None = Non
             registry.progress("relevance", index, len(targets), "accounts",
                               f"{enriched:,} counted")
             try:
-                count, known = await known_followers(client, did)
+                lookup = await known_followers(client, did)
             except Exception:
                 failed += 1
                 log.debug("known followers unavailable for %s", did, exc_info=True)
                 continue
-            await store.record_exact_affinity(did, count)
-            # The same page walk already had these. Storing them is what turns
-            # a number on a profile into a list you can read.
-            await store.save_known_followers(did, known)
+            await _publish_known_followers(did, lookup)
             enriched += 1
             if index % 25 == 0:
                 await store.record_progress(run_id, actors=enriched, calls=client.calls)

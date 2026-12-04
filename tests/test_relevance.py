@@ -46,7 +46,7 @@ def known_client(counts: dict[str, int]) -> BlueskyClient:
         remaining = max(total - cursor, 0)
         page = min(remaining, 100)
         body = {"subject": {"did": did},
-                "followers": [{"did": f"{did}-f{i}"} for i in range(page)]}
+                "followers": [{"did": f"{did}-f{i}"} for i in range(cursor, cursor + page)]}
         if cursor + page < total:
             body["cursor"] = str(cursor + page)
         return httpx.Response(200, json=body)
@@ -79,6 +79,12 @@ async def test_counting_stops_once_the_score_saturates(authed):
     count = (await store.follower_detail("did:plc:huge"))["affinity_exact"]
     assert count >= AFFINITY_EXACT_FULL
     assert calls <= relevance.MAX_PAGES, "must not walk 40 pages for one actor"
+    shared = await store.shared_connections("did:plc:huge")
+    assert shared["total"] == 300
+    assert shared["exact"] is False
+    assert shared["named_status"] == "capped"
+    components = (await store.follower_detail("did:plc:huge"))["components"]
+    assert any(c["source"] == "knownFollowers (lower bound)" for c in components)
 
 
 async def test_pagination_is_followed_up_to_the_cap(authed):
@@ -88,6 +94,42 @@ async def test_pagination_is_followed_up_to_the_cap(authed):
     await c.aclose()
 
     assert (await store.follower_detail("did:plc:mid"))["affinity_exact"] == 150
+
+
+async def test_a_completed_named_zero_is_distinct_from_no_measurement(authed):
+    await add_follower("did:plc:zero")
+    await add_follower("did:plc:unknown", score=10)
+    await store.store_affinity_edges([("did:plc:old-sample", "did:plc:zero")])
+    async with known_client({}) as client:
+        await relevance.enrich(client, limit=1)
+
+    zero = await store.shared_connections("did:plc:zero")
+    unknown = await store.shared_connections("did:plc:unknown")
+    assert (zero["total"], zero["exact"]) == (0, True)
+    assert (unknown["total"], unknown["exact"]) == (0, False)
+
+
+async def test_named_and_sampled_sightings_share_one_witness_with_legacy_rows():
+    target, duplicate, sample, unfollowed = (
+        "did:plc:target", "did:plc:duplicate", "did:plc:sample", "did:plc:unfollowed",
+    )
+    for did in (target, duplicate, sample, unfollowed):
+        await add_follower(did)
+    await store.replace_my_follows([duplicate, sample, unfollowed])
+    db = await store.connect()
+    await db.executemany(
+        "INSERT INTO known_followers VALUES (?,?,?)",
+        [(target, who, "2026-01-01T00:00:00Z") for who in (duplicate, unfollowed)],
+    )
+    await store.store_affinity_edges([(duplicate, target), (sample, target), (unfollowed, target)])
+    await store.replace_my_follows([duplicate, sample])
+    await store.commit()
+
+    shared = await store.shared_connections(target)
+    assert (shared["total"], shared["exact"], shared["named_status"]) == (2, False, "legacy")
+    assert {p["did"]: (p["sampled"], p["named"]) for p in shared["people"]} == {
+        duplicate: (1, 1), sample: (1, 0),
+    }
 
 
 async def test_the_exact_count_beats_the_sampled_one_in_scoring(authed):

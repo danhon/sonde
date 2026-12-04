@@ -197,10 +197,10 @@ DIDs and handles both work. **Store the DID**: handles change, and when one
 does you will see it as a `handle_changed` event rather than as a person
 vanishing.
 
-`shared_connections.exact` matters. `true` means the list is complete
-(`getKnownFollowers`); `false` means it came from a sampled index and reads "at
-least these". A sampled answer presented as complete invites the conclusion that
-you share nobody with someone you share thirty with.
+`shared_connections.exact` is true when a completed Bluesky lookup establishes
+the total, including zero. A false value means the total is a lower bound based
+on the available named or sampled sightings. A capped lookup and legacy data
+without a recorded coverage outcome both produce lower bounds.
 
 ### `GET /resolve`
 

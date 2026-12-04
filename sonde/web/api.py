@@ -332,10 +332,7 @@ def person_detail(row: dict, *, circles: list[dict], affiliations: list[dict],
         (v.get("last_at") for v in interactions.values() if v.get("last_at")),
         default=None)
     out["shared_connections"] = {
-        # `exact` is the difference between "these" and "at least these" —
-        # getKnownFollowers is complete, the affinity index is a sample. Passing
-        # a sampled answer off as a complete one invites the conclusion that you
-        # share nobody with someone you share thirty with.
+        # A completed named lookup can establish a total, including zero.
         "total": shared.get("total", 0),
         "exact": bool(shared.get("exact")),
         "people": [
@@ -639,12 +636,9 @@ async def create_circle(request: Request) -> JSONResponse:
                        "A circle needs a name with at least one letter or "
                        "digit in it.")
     if result["status"] == "archived":
-        # The web UI drops this on the floor and says nothing, which is BUG-01.
-        # A program cannot notice silence, so here it is a refusal with the
-        # reason in it.
         raise ApiError(409, "circle_archived",
                        f"A circle with the slug {result['slug']!r} exists but "
-                       "is archived. Restore it in sonde before using it.")
+                       "is archived.")
     status = 201 if result["status"] == "created" else 200
     return JSONResponse(
         {"data": {"slug": result["slug"], "name": result["name"],
@@ -658,7 +652,6 @@ async def add_to_circle(identifier: str, slug: str) -> JSONResponse:
     from sonde.db import store
 
     row = await _person_row(store, identifier)
-    await _require_live_circle(store, slug)
     return JSONResponse({"data": await _set_membership(
         store, row["did"], slug, member=True)})
 
@@ -670,43 +663,20 @@ async def remove_from_circle(identifier: str, slug: str) -> JSONResponse:
     from sonde.db import store
 
     row = await _person_row(store, identifier)
-    await _require_live_circle(store, slug)
     return JSONResponse({"data": await _set_membership(
         store, row["did"], slug, member=False)})
 
 
 async def _set_membership(store, did: str, slug: str, *, member: bool) -> dict:
-    """Add or remove, and report honestly whether anything moved.
-
-    `changed` is computed from the memberships either side of the write rather
-    than from what the store function returned. Neither return value answers
-    this question: `tag_actor` upserts and reports success, which is True for
-    someone already in the circle, and `untag_actor` reports the row count of an
-    UPDATE that matches a row it has already set to rejected. A client
-    reconciling two systems needs to know whether *this* call moved anything.
-    """
-    before = {c["slug"] for c in await store.groups_for(did)}
-    if member:
-        await store.tag_actor(slug, did)
-    else:
-        await store.untag_actor(slug, did)
-    after = [c["slug"] for c in await store.groups_for(did)]
-    return {"did": did, "circle": slug, "member": member,
-            "changed": (slug in after) != (slug in before),
-            "circles": after}
-
-
-async def _require_live_circle(store, slug: str) -> None:
-    """`tag_actor` returns False for a missing circle and for an archived one
-    alike. A client needs them apart: one is a typo, the other is a decision it
-    is about to undo."""
-    state = await store.group_state(slug)
-    if state is None:
+    result = await store.set_circle_membership(slug, did, member=member)
+    if result["status"] == "missing":
         raise ApiError(404, "no_such_circle",
                        f"There is no circle with the slug {slug!r}.")
-    if state["archived"]:
+    if result["status"] == "archived":
         raise ApiError(409, "circle_archived",
                        f"The circle {slug!r} is archived.")
+    return {"did": did, "circle": slug, "member": member,
+            "changed": result["changed"], "circles": result["circles"]}
 
 
 async def _json_body(request: Request) -> dict:
