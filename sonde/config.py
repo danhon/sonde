@@ -8,6 +8,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from sonde import installation
+
 load_dotenv()
 
 
@@ -34,8 +36,15 @@ def _bool(name: str, default: bool = False) -> bool:
 
 @dataclass(frozen=True)
 class Settings:
-    # Who we're tracking
-    actor: str = field(default_factory=lambda: os.environ.get("BLUESKY_ACTOR", "danhon.com"))
+    @property
+    def actor(self) -> str:
+        account = installation.current().account
+        return account.did if account else installation.environment_actor()
+
+    @property
+    def actor_label(self) -> str:
+        account = installation.current().account
+        return account.handle if account else self.actor
 
     # API
     api_base: str = field(
@@ -149,11 +158,25 @@ class Settings:
     digest_timezone: str = field(
         default_factory=lambda: os.environ.get("TZ", "America/Los_Angeles")
     )
-    smtp_host: str = field(default_factory=lambda: os.environ.get("SMTP_HOST", ""))
-    smtp_port: int = field(default_factory=lambda: _int("SMTP_PORT", 465))
-    smtp_username: str = field(default_factory=lambda: os.environ.get("SMTP_USERNAME", ""))
-    smtp_password: str = field(default_factory=lambda: os.environ.get("SMTP_PASSWORD", ""))
-    notify_to: str = field(default_factory=lambda: os.environ.get("NOTIFY_TO", ""))
+    @property
+    def smtp_host(self) -> str:
+        email = installation.browser_email()
+        return email.host if email else os.getenv("SMTP_HOST", "")
+
+    @property
+    def smtp_port(self) -> int:
+        email = installation.browser_email()
+        return email.port if email else _int("SMTP_PORT", 465)
+
+    @property
+    def smtp_username(self) -> str:
+        email = installation.browser_email()
+        return email.username if email else os.getenv("SMTP_USERNAME", "")
+
+    @property
+    def notify_to(self) -> str:
+        email = installation.browser_email()
+        return email.recipient if email else os.getenv("NOTIFY_TO", "")
 
     # Verified arrivals, emailed as they happen rather than waiting for the
     # daily digest. Detection is free — `verification` rides along in the same
@@ -198,7 +221,7 @@ class Settings:
     )
 
     # Web
-    web_host: str = field(default_factory=lambda: os.environ.get("WEB_HOST", "0.0.0.0"))
+    web_host: str = field(default_factory=lambda: os.environ.get("WEB_HOST", "127.0.0.1"))
     web_port: int = field(default_factory=lambda: _int("WEB_PORT", 8090))
 
     # Build stamp, injected by the Dockerfile
@@ -212,14 +235,12 @@ class Settings:
     # is enough; nothing here writes.
     github_repo: str = field(
         default_factory=lambda: os.environ.get("GITHUB_REPO", "danhon/sonde"))
-    github_token: str = field(
-        default_factory=lambda: os.environ.get("GITHUB_TOKEN", ""))
     github_branch: str = field(
         default_factory=lambda: os.environ.get("GITHUB_BRANCH", "main"))
 
     @property
     def can_check_for_updates(self) -> bool:
-        return bool(self.github_token and self.github_repo)
+        return bool(os.getenv("GITHUB_TOKEN") and self.github_repo)
 
     @property
     def smtp_configured(self) -> bool:

@@ -230,6 +230,8 @@ async def test_digest_claim_prevents_concurrent_and_out_of_order_duplicates(dige
 
 async def test_an_ambiguous_smtp_failure_keeps_the_committed_claim(
         digest, outbox, db, monkeypatch):
+    from sonde.notify.smtp import DeliveryError
+
     await enroll("did:plc:pipe", "Big Pipe")
     attempts = 0
 
@@ -244,7 +246,7 @@ async def test_an_ambiguous_smtp_failure_keeps_the_committed_claim(
         raise aiosmtplib.SMTPServerDisconnected("connection lost during delivery")
 
     monkeypatch.setattr(aiosmtplib, "send", fail_during_send)
-    with pytest.raises(aiosmtplib.SMTPServerDisconnected):
+    with pytest.raises(DeliveryError, match="SMTPServerDisconnected"):
         await digest.run_digest(at(SPRING_RUN))
     assert (await digest.run_digest(at(SPRING_RUN)))["sent"] is False
     assert attempts == 1

@@ -14,6 +14,8 @@ __pycache__/
 *.db
 *.db-wal
 *.db-shm
+*.installation.sqlite3
+*.installation.sqlite3-*
 sonde-backups/
 backups/
 logs/

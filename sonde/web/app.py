@@ -179,10 +179,12 @@ def create_app() -> FastAPI:
     app = FastAPI(title="sonde", docs_url=None, redoc_url=None, openapi_url=None)
 
     from sonde.web import (
-        api, apikey, arrival_evidence, audience, audience_history, bot_analytics,
-        follow_suggestions, follow_ups, post_responses, prototypes,
+        api, apikey, arrival_evidence, audience, audience_history, bot_analytics, connections,
+        follow_suggestions, follow_ups, post_responses, prototypes, setup,
     )
 
+    app.include_router(setup.create_router(TEMPLATES))
+    app.include_router(connections.create_router(TEMPLATES))
     app.include_router(api.router)
     app.include_router(arrival_evidence.create_router(TEMPLATES))
     app.include_router(audience.create_router(TEMPLATES))
@@ -192,6 +194,14 @@ def create_app() -> FastAPI:
     app.include_router(follow_ups.create_router(TEMPLATES))
     app.include_router(post_responses.create_router(TEMPLATES))
     app.include_router(prototypes.create_router(TEMPLATES))
+
+    @app.on_event("startup")
+    async def _begin_setup() -> None:
+        await setup.startup(app)
+
+    @app.on_event("shutdown")
+    async def _stop_setup() -> None:
+        await setup.shutdown(app)
 
     @app.exception_handler(api.ApiError)
     async def _api_error(request: Request, exc: api.ApiError):
@@ -292,7 +302,8 @@ def create_app() -> FastAPI:
                 "This write did not come from sonde, so it was refused.",
                 status_code=403,
             )
-        return await call_next(request)
+        blocked = setup.gate(request)
+        return blocked if blocked is not None else await call_next(request)
 
     # Added after the two guards, so it runs outside them and logs their
     # 401s and 403s too. Replaces uvicorn's access log, which carried the
@@ -330,7 +341,11 @@ def create_app() -> FastAPI:
         # Pages list thousands of people by name: no shared cache may keep
         # one (BUG-21). `private`, not `no-store`, so the browser's own
         # back/forward cache still works. The API sets its own.
-        if response.headers.get("content-type", "").startswith("text/html"):
+        if (request.url.path in setup.CLAIM_PATHS | setup.IMPORT_PATHS
+                or request.url.path == connections.PATH
+                or request.url.path.startswith(connections.PATH + "/")):
+            response.headers["Cache-Control"] = "no-store"
+        elif response.headers.get("content-type", "").startswith("text/html"):
             response.headers.setdefault("Cache-Control", "private")
         return response
 
@@ -360,6 +375,10 @@ def create_app() -> FastAPI:
             getattr(app.state, "scheduler", None)
             and app.state.scheduler.running
         )
+        if not settings.actor or setup.import_pending(app):
+            payload["last_sync"] = None
+            payload["last_sync_age_seconds"] = None
+            return JSONResponse(payload)
         try:
             payload["last_sync"] = await store.last_sync_summary()
             payload["last_sync_age_seconds"] = await store.last_sync_age_seconds()

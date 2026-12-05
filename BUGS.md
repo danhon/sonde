@@ -117,22 +117,6 @@ in the writer, not the query, or the same text leaks through the next exporter.
 
 ### P3 — cosmetic, dead, or preventive
 
-**BUG-23 · The SMTP password and the GitHub token are fields on the object
-passed into every template render.** `apikey.py` states the invariant in its own
-docstring — the API secret is deliberately kept off `Settings` because
-"`Settings` is passed into every template render, so a field on it is one
-`{{ settings }}` away from being displayed" — and `Authenticator.status()` goes
-to the same trouble for the app password. `settings.smtp_password` and
-`settings.github_token` are ordinary fields on that frozen dataclass anyway, and
-that dataclass is in the context of every page. Nothing renders them today:
-all eighteen `settings.` references in the templates name a specific attribute,
-twelve distinct ones, every one benign. So this is preventive — and it is one
-`{{ settings }}`, one debug dump or one `settings.__dict__` loop away from not
-being.
-*Fix:* read both from `os.environ` where they are used, the way `apikey.clients()`
-does. Or keep the fields and add the test that no template renders `settings`
-whole — but the first is the rule the codebase already wrote down. **sonde#22.**
-
 **BUG-06 · Stored `why` text still says "group".** Existing candidates keep the
 wording they were written with; only a fresh discovery run rewrites them. Self-
 healing, so this is a note rather than work.

@@ -33,12 +33,12 @@ def configure(monkeypatch, **values) -> None:
 @pytest.fixture(autouse=True)
 def _configured(monkeypatch):
     """SMTP present and alerting on, unless a test says otherwise."""
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("SMTP_USERNAME", "sonde@example.com")
+    monkeypatch.setenv("NOTIFY_TO", "me@example.com")
     configure(
         monkeypatch,
         enable_verified_alerts=True,
-        smtp_host="smtp.example.com",
-        smtp_username="sonde@example.com",
-        notify_to="me@example.com",
         verified_alert_to="",
         verified_alert_lookback_hours=48,
         verified_alert_max_listed=10,
@@ -238,7 +238,7 @@ async def test_a_disabled_run_stamps_no_watermark(monkeypatch, outbox):
 
 
 async def test_smtp_being_unconfigured_also_stamps_nothing(monkeypatch, outbox):
-    configure(monkeypatch, smtp_host="")
+    monkeypatch.delenv("SMTP_HOST")
     await arrival("did:plc:v")
 
     assert (await alerts.run_alerts())["skipped"] == "SMTP not configured"

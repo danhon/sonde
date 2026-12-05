@@ -36,7 +36,7 @@ def response(
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    monkeypatch.setitem(settings.__dict__, "actor", "operator.bsky.social")
+    monkeypatch.setenv("BLUESKY_ACTOR", "operator.bsky.social")
     monkeypatch.setitem(settings.__dict__, "respect_no_unauthenticated", True)
     store.set_db_path(str(tmp_path / "responses.db"))
     try:
@@ -116,7 +116,7 @@ def test_uses_the_resolved_operator_and_can_fall_back_to_a_configured_did(client
     assert result.context["posts"] == []
     assert "operator’s Bluesky DID" in result.text
 
-    monkeypatch.setitem(settings.__dict__, "actor", OPERATOR)
+    monkeypatch.setenv("BLUESKY_ACTOR", OPERATOR)
     result = client.get("/post-responses")
     assert [row["rkey"] for row in result.context["posts"]] == ["candidate"]
 

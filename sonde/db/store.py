@@ -33,6 +33,10 @@ def set_db_path(path: str | None) -> None:
     _override_path = path
 
 
+def data_path() -> str:
+    return _override_path or settings.db_path
+
+
 def utcnow() -> str:
     """Millisecond precision on purpose.
 
@@ -57,7 +61,7 @@ async def connect(path: str | None = None) -> aiosqlite.Connection:
     global _conn, _db_path, _override_path
     if path is not None:
         _override_path = path
-    target = path or _override_path or settings.db_path
+    target = data_path()
     if _conn is not None and _db_path == target:
         return _conn
     # Past this point the target is genuinely changing, so any memo of the old
@@ -320,6 +324,21 @@ async def _follower_baseline_ready(db: aiosqlite.Connection) -> bool:
 
 async def follower_baseline_ready() -> bool:
     return await _follower_baseline_ready(await _db())
+
+
+async def existing_history() -> bool:
+    """An old report database needs its original actor before it can be used."""
+    db = await _db()
+    async with db.execute("""SELECT name FROM sqlite_schema
+        WHERE type = 'table' AND name NOT GLOB 'sqlite_*'
+    """) as cur:
+        names = [row[0] for row in await cur.fetchall()]
+    for name in names:
+        quoted = '"' + name.replace('"', '""') + '"'
+        async with db.execute(f"SELECT 1 FROM {quoted} LIMIT 1") as cur:
+            if await cur.fetchone() is not None:
+                return True
+    return False
 
 
 async def begin_follower_baseline() -> bool:

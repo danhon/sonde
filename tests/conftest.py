@@ -5,6 +5,13 @@ import pytest
 from sonde.db import store
 
 
+@pytest.fixture(autouse=True)
+def _configured_actor(monkeypatch):
+    # Most route and data tests represent an already-configured installation.
+    # First-run tests explicitly clear it to exercise the unclaimed setup.
+    monkeypatch.setenv("BLUESKY_ACTOR", "danhon.com")
+
+
 @pytest.fixture
 async def db(tmp_path):
     """A fresh, migrated database per test.

@@ -5,7 +5,9 @@ services:
       args:
         - GIT_SHA
         - BUILD_TIME
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     restart: unless-stopped
     # Bounded, so an exception anyone can trigger can't fill the disk. A
     # deployment may swap in its own driver (the author's uses the journal).
@@ -26,11 +28,11 @@ services:
     volumes:
       # Live DB in a named volume.
       - sonde-data:/data
-      # Nightly DB snapshots, on the host so they can be copied off it. The
-      # container runs as uid 10001, which must be able to write here.
-      - ${BACKUP_HOST_DIR:-./backups}:/backup
-      # JSON lines in app.log, for whatever reads your logs.
-      - ${SONDE_LOG_DIR:-./logs}:/logs
+      # Deployments can substitute host directories writable by uid 10001.
+      - ${BACKUP_HOST_DIR:-sonde-backups}:/backup
+      - ${SONDE_LOG_DIR:-sonde-logs}:/logs
 
 volumes:
   sonde-data:
+  sonde-backups:
+  sonde-logs:

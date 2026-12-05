@@ -68,6 +68,14 @@ class Authenticator:
     def configured(self) -> bool:
         return bool(self.identifier and self.password)
 
+    async def configure(self, identifier: str | None, password: str | None) -> None:
+        """Invalidate the session when the operator changes its credentials."""
+        async with self._lock:
+            self.identifier = identifier
+            self.password = password
+            self.session = None
+            self.last_error = None
+
     async def token(self) -> str | None:
         """Current access token, refreshing or logging in as needed.
 
@@ -84,14 +92,14 @@ class Authenticator:
         serializes refresh/login so only one coroutine ever does it; the
         rest wait and then reuse the session it produced.
         """
-        if not self.configured:
-            return None
         async with self._lock:
+            if not self.configured:
+                return None
             if self.session is None:
                 await self._login()
             elif self.session.stale:
                 await self._refresh()
-        return self.session.access_jwt if self.session else None
+            return self.session.access_jwt if self.session else None
 
     async def _post(self, method: str, *, json: dict | None = None,
                     token: str | None = None) -> dict | None:
@@ -108,7 +116,7 @@ class Authenticator:
                 return None
             return resp.json()
         except Exception as exc:  # noqa: BLE001 — auth must never take the app down
-            self.last_error = f"{method}: {exc}"
+            self.last_error = f"{method}: {type(exc).__name__}"
             return None
 
     async def _login(self) -> None:
@@ -165,3 +173,15 @@ def from_env() -> Authenticator:
 
 
 authenticator = from_env()
+
+
+async def load_browser_credentials(*, force: bool = False) -> None:
+    from sonde import installation
+    from sonde.config import settings
+
+    config = installation.current()
+    if force or config.account or config.app_password:
+        password = installation.environment_app_password()
+        if not password and config.password_actor == settings.actor:
+            password = config.app_password
+        await authenticator.configure(settings.actor if password else None, password)
