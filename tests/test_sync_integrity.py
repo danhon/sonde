@@ -320,6 +320,7 @@ async def test_head_sweep_extends_through_a_burst_of_arrivals():
 
     assert result["pages"] == 3
     assert result["arrivals"] == 200
+    assert (await store.recent_runs())[0]["head_capped"] == 0
 
 
 async def test_head_sweep_does_nothing_without_a_baseline():
@@ -348,6 +349,19 @@ async def test_head_sweep_is_capped_when_arrivals_never_run_out():
 
     assert result["pages"] == settings.head_sweep_max_pages
     assert result["capped"] is True
+    assert (await store.recent_runs())[0]["head_capped"] == 1
+
+
+async def test_head_sweep_exhausted_at_the_limit_is_complete(monkeypatch):
+    monkeypatch.setitem(settings.__dict__, "head_sweep_max_pages", 1)
+    await run_full([cohort(3)])
+
+    result = await run_head([[actor("did:plc:latest")]])
+
+    assert result["pages"] == 1
+    assert result["arrivals"] == 1
+    assert result["capped"] is False
+    assert (await store.recent_runs())[0]["head_capped"] == 0
 
 
 async def test_head_sweep_resets_the_miss_counter_too():

@@ -60,6 +60,23 @@ def test_dashboard_renders_empty_state(client):
     assert "Followers tracked" in r.text
 
 
+async def test_dashboard_links_to_personal_audience_reports(client):
+    from tests.fakes import actor
+
+    await store.upsert_actor(actor("did:plc:audience-member"))
+    await store.mark_seen("did:plc:audience-member", 0)
+    await store.commit()
+
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    for report, title in (("/important-followers", "Important followers"),
+                          ("/reputation", "Reputation"),
+                          ("/audience-composition", "Audience composition")):
+        assert f'href="{report}"' in dashboard.text
+        assert title in dashboard.text
+        assert client.get(report).status_code == 200
+
+
 def test_changes_route_renders_empty_state(client):
     r = client.get("/changes")
     assert r.status_code == 200

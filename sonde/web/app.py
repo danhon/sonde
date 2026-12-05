@@ -179,8 +179,9 @@ def create_app() -> FastAPI:
     app = FastAPI(title="sonde", docs_url=None, redoc_url=None, openapi_url=None)
 
     from sonde.web import (
-        api, apikey, arrival_evidence, audience, audience_history, bot_analytics, connections,
-        follow_suggestions, follow_ups, post_responses, prototypes, setup,
+        api, apikey, arrival_evidence, audience, audience_composition, audience_history,
+        bot_analytics, connections, follow_suggestions, follow_ups, important_followers,
+        post_responses, prototypes, reputation, setup,
     )
 
     app.include_router(setup.create_router(TEMPLATES))
@@ -188,12 +189,15 @@ def create_app() -> FastAPI:
     app.include_router(api.router)
     app.include_router(arrival_evidence.create_router(TEMPLATES))
     app.include_router(audience.create_router(TEMPLATES))
+    app.include_router(audience_composition.create_router(TEMPLATES))
     app.include_router(audience_history.create_router(TEMPLATES))
     app.include_router(bot_analytics.create_router(TEMPLATES))
     app.include_router(follow_suggestions.create_router(TEMPLATES))
     app.include_router(follow_ups.create_router(TEMPLATES))
+    app.include_router(important_followers.create_router(TEMPLATES))
     app.include_router(post_responses.create_router(TEMPLATES))
     app.include_router(prototypes.create_router(TEMPLATES))
+    app.include_router(reputation.create_router(TEMPLATES))
 
     @app.on_event("startup")
     async def _begin_setup() -> None:
@@ -422,12 +426,19 @@ def create_app() -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     async def dashboard(request: Request) -> HTMLResponse:
-        from sonde.db import store
+        from sonde.db import audience_composition, important_followers, reputation, store
 
         from sonde import charts
 
         baseline_ready = await store.follower_baseline_ready()
         stats = await store.dashboard_stats()
+        personal = None
+        if baseline_ready or not stats["empty"]:
+            personal = {
+                "important": await important_followers.important_followers_summary(),
+                "reputation": await reputation.reputation_summary(),
+                "composition": await audience_composition.summary(),
+            }
         # Arrivals, not account-creation cohorts: the homepage answers "what
         # happened lately". The full creation history lives on /followers, where
         # there is room for six years of it.
@@ -437,6 +448,7 @@ def create_app() -> FastAPI:
             context={
                 "stats": stats, "settings": settings,
                 "baseline_ready": baseline_ready,
+                "personal": personal,
                 "arrivals": arrivals,
                 # Operational faults belong on the page you land on, not buried
                 # on /settings where nobody was looking when the backup broke.

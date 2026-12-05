@@ -11,6 +11,7 @@ Full reasoning in SCORING.md#institution.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -38,6 +39,43 @@ SENIORITY = [
           r"candidate|apprentice)\b"),
 ]
 DEFAULT_SENIORITY = 0.85
+
+
+def attestation_evidence(name: str, *, verified_status: str | None, verifications: str | None,
+                         domains: str | None, verifier_did: str | None,
+                         require_current: bool = False) -> str | None:
+    """Explain a stored attestation when the institution's check still supports it."""
+    try:
+        records = json.loads(verifications or "[]")
+        known_domains = {domain.casefold() for domain in json.loads(domains or "[]")}
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if not isinstance(records, list):
+        return None
+    if not records:
+        if not require_current and verifications is None and verified_status != "invalid":
+            return f"Recorded verification from {name}"
+        return None
+
+    institutional_records = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        issuer = record.get("issuerHandle")
+        handle = issuer.casefold() if isinstance(issuer, str) else ""
+        if handle == "bsky.app":
+            continue
+        valid = record.get("isValid") is True
+        if valid and (handle in known_domains or (verifier_did and record.get("issuer") == verifier_did)):
+            return f"Verified by {name}"
+        if handle:
+            institutional_records.append(valid)
+    # Older matches may lack issuer metadata. A single valid non-platform
+    # record can support the recorded match. Several candidates are ambiguous.
+    if not require_current and not (known_domains or verifier_did) and institutional_records == [True]:
+        return f"Recorded verification from {name}"
+    return None
+
 
 # Seeded so the first run has something to match. Everything else is discovered
 # from verification issuers seen during sweeps.
@@ -104,6 +142,17 @@ def _handle_matches_domain(handle: str | None, domains: list[str]) -> str | None
         if handle == domain or handle.endswith("." + domain):
             return domain
     return None
+
+
+def institution_domain_matches(handle: str | None, stored_domains: str | None) -> bool:
+    """Check current profile evidence against an institution's stored domains."""
+    try:
+        domains = json.loads(stored_domains or "[]")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(domains, list) and bool(_handle_matches_domain(
+        handle, [domain for domain in domains if isinstance(domain, str) and domain],
+    ))
 
 
 # A bare substring match is not an employment claim. Inspecting the first real

@@ -1,0 +1,153 @@
+{% extends "base.html" %}
+{% from "_sort.html" import qs, who with context %}
+
+{%- macro count_url(lens, group=None, cohort='all', status='supported', page=None) -%}
+  /audience-composition/{{ lens }}{% if group or cohort != 'all' or status != 'supported' or page %}{{ qs({'group': group, 'cohort': cohort if cohort != 'all' else none, 'status': status if status != 'supported' else none, 'page': page}) }}{% endif %}
+{%- endmacro -%}
+
+{%- macro count_cell(n, denominator, url) -%}
+  {% if n %}
+  <a href="{{ url }}" class="text-red-800 hover:underline">{{ '{:,}'.format(n) }}</a>
+  {% else %}0{% endif %}
+  {% if denominator %}<span class="block text-xs text-slate-500">{{ '{:.1%}'.format(n / denominator) }}</span>{% endif %}
+{%- endmacro -%}
+
+{% block title %}{{ title or 'Audience composition' }} — sonde{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-baseline gap-4 border-b border-slate-300 pb-3">
+  <h1 class="min-w-0 break-words font-mono text-xs font-semibold uppercase tracking-widest text-red-800">{{ title or 'Audience composition' }}</h1>
+  {% if title %}
+  <a href="/audience-composition" class="ml-auto text-xs text-red-800 hover:underline">← Audience composition</a>
+  {% endif %}
+</div>
+
+{% if title %}
+{% if group %}
+<nav class="mt-4 flex flex-wrap gap-4 text-sm" aria-label="Evidence status">
+  {% for key, label in statuses.items() %}
+  {% if key == status or key == 'supported' or status_counts[key] %}
+  <a href="{{ count_url(lens, group, cohort, key) }}" class="text-red-800 hover:underline {% if key == status %}font-semibold underline{% endif %}"
+     {% if key == status %}aria-current="page"{% endif %}>{{ label }} ({{ '{:,}'.format(status_counts[key]) }})</a>
+  {% endif %}
+  {% endfor %}
+</nav>
+{% endif %}
+<p class="mt-4 text-sm text-slate-600">
+  {{ '{:,}'.format(total) }} {{ 'person' if total == 1 else 'people' }}
+  {% if lens != 'people' %} · {{ cohorts[cohort] }}{% endif %}
+</p>
+{% if people %}
+<ul class="mt-2 divide-y divide-slate-200">
+  {% for person in people %}
+  <li class="grid grid-cols-1 gap-2 py-3 sm:grid-cols-3 sm:gap-4">
+    <div class="min-w-0">
+      {{ who(person, follow=false) }}
+      {% if person.display_name %}<p class="mt-1 break-words text-sm text-slate-700">{{ person.display_name }}</p>{% endif %}
+      {% if person.arrival_at %}
+      <p class="mt-1 text-xs text-slate-500">{{ person.arrival_source }}
+        <time datetime="{{ person.arrival_at.isoformat() }}">{{ person.arrival_at.strftime('%Y-%m-%d %H:%M') }}</time> UTC
+      </p>
+      {% endif %}
+    </div>
+    {% if person.evidence %}
+    <ul class="min-w-0 space-y-2 sm:col-span-2">
+      {% for label, evidence in person.evidence %}
+      <li class="break-words text-sm text-slate-700">
+        {% if label %}<strong class="block">{{ label }}</strong>{% endif %}
+        {% if evidence.text %}<p>{{ evidence.text }}</p>{% endif %}
+        {% if evidence.url %}
+        <a href="{{ evidence.url }}" class="text-xs text-red-800 hover:underline" rel="noreferrer">{{ evidence.source }} ↗</a>
+        {% else %}<p class="text-xs text-slate-500">{{ evidence.source }}</p>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="mt-3 text-sm text-slate-600">There are no people in this view.</p>
+{% endif %}
+{% if pages > 1 %}
+<nav class="mt-4 flex flex-wrap gap-4 text-sm" aria-label="Evidence pages">
+  {% if page > 1 %}<a href="{{ count_url(lens, group, cohort, status, page - 1) }}" class="text-red-800 hover:underline">← Previous</a>{% endif %}
+  <span class="text-slate-600">Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ count_url(lens, group, cohort, status, page + 1) }}" class="text-red-800 hover:underline">Next →</a>{% endif %}
+</nav>
+{% endif %}
+
+{% elif not audience.all %}
+<p class="mt-5 text-sm text-slate-600">No visible current followers yet.</p>
+{% else %}
+<p class="mt-4 max-w-3xl text-sm text-slate-600">
+  Each share uses all visible followers in its column. People can appear in several groups and count once toward coverage.
+  The comparison uses today’s evidence for each person and arrival timing from {{ since.strftime('%Y-%m-%d %H:%M') }} UTC onward for the last 30 days.
+</p>
+<div class="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4">
+  {% for key, label in cohorts.items() %}
+  <a href="{{ count_url('people', cohort=key) }}" class="min-w-0 border border-slate-200 p-3 hover:border-red-800">
+    <span class="block text-xs text-slate-600">{{ label }}</span>
+    <strong class="mt-1 block font-mono text-xl tabular-nums text-red-800">{{ '{:,}'.format(audience[key]) }}</strong>
+  </a>
+  {% endfor %}
+</div>
+<nav class="mt-4 flex flex-wrap gap-4 text-sm" aria-label="Composition views">
+  {% for lens in lenses %}
+  <a href="#{{ lens.key }}" class="text-red-800 hover:underline">{{ lens.label }}</a>
+  {% endfor %}
+</nav>
+
+{% for lens in lenses %}
+<section id="{{ lens.key }}" class="mt-8" aria-labelledby="{{ lens.key }}-heading">
+  <h2 id="{{ lens.key }}-heading" class="border-b border-slate-300 pb-2 text-base font-semibold text-slate-900">{{ lens.label }}</h2>
+  <p class="mt-3 text-sm text-slate-600">
+    {% if lens.key == 'occupations' %}Work described in profile bios, Wikidata or reviewed affiliation roles.
+    {% elif lens.key == 'institutions' %}Current affiliations supported by stored evidence.
+    {% else %}Circle memberships confirmed by the operator.{% endif %}
+  </p>
+  <div class="overflow-x-auto">
+    <table class="mt-2 w-full text-sm tabular-nums">
+      <thead>
+        <tr class="border-b border-slate-200 text-left text-xs text-slate-600">
+          <th scope="col" class="py-2 pr-3">{{ lens.label }}</th>
+          {% for key, label in cohorts.items() %}
+          <th scope="col" class="py-2 pl-3 text-right">{{ label }}<span class="block font-normal">{{ '{:,}'.format(audience[key]) }} people</span></th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="border-b border-slate-300 bg-slate-50">
+          <th scope="row" class="py-2 pr-3 text-left font-semibold">Classified followers</th>
+          {% for key in cohorts %}
+          <td class="py-2 pl-3 text-right">{{ count_cell(lens.coverage[key], audience[key], count_url(lens.key, cohort=key)) }}</td>
+          {% endfor %}
+        </tr>
+        {% for item in lens.groups %}
+        <tr class="border-b border-slate-100">
+          <th scope="row" class="break-words py-2 pr-3 text-left font-normal">{{ item.group.label }}</th>
+          {% for key in cohorts %}
+          <td class="py-2 pl-3 text-right">{{ count_cell(item.counts[key], audience[key], count_url(lens.key, item.group.key, key)) }}</td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% for status, label, groups in [('former', 'Institutions with former affiliations', lens.former_only), ('unreviewed', 'Unreviewed suggestions', lens.suggestions)] %}
+  {% if groups %}
+  <details class="mt-4">
+    <summary class="cursor-pointer text-sm font-semibold text-slate-700">{{ label }}</summary>
+    <ul class="mt-2 space-y-1 text-sm">
+      {% for group in groups %}
+      <li><a href="{{ count_url(lens.key, group.key, status=status) }}" class="break-words text-red-800 hover:underline">
+        {{ group.label }} ({{ '{:,}'.format(group[status]|length) }})
+      </a></li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+  {% endfor %}
+</section>
+{% endfor %}
+{% endif %}
+{% endblock %}

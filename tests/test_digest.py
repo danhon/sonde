@@ -48,6 +48,25 @@ async def test_arrivals_are_ranked_by_influence_not_arrival_order():
     assert [a["did"] for a in d.arrivals] == ["did:plc:big", "did:plc:small"]
 
 
+async def test_important_arrivals_lead_with_the_reason_and_link_to_evidence():
+    await healthy()
+    await follower("did:plc:higher-score", score=90, followers=100)
+    await follower("did:plc:public-standing", score=20, followers=500_000)
+    await store.add_event("did:plc:higher-score", "followed")
+    await store.add_event("did:plc:public-standing", "followed")
+    await store.commit()
+
+    digest = await dg.gather()
+    assert [row["did"] for row in digest.arrivals] == [
+        "did:plc:public-standing", "did:plc:higher-score",
+    ]
+    reason = digest.arrivals[0]["standing_reason"]
+    assert "500,000" in reason
+    for rendered in (dg.render_text(digest), dg.render_html(digest)):
+        assert reason in rendered
+        assert "/important-followers?view=arrivals" in rendered
+
+
 async def test_departures_and_returns_are_separated():
     await healthy()
     await follower("did:plc:gone", 0)

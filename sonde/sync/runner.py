@@ -24,7 +24,7 @@ from __future__ import annotations
 import logging
 
 from sonde.api.client import BlueskyClient
-from sonde.api.graph import get_profile, iter_followers
+from sonde.api.graph import PageCapReached, get_profile, iter_followers
 from sonde.config import settings
 from sonde.db import store
 from sonde.jobs import registry
@@ -60,7 +60,7 @@ async def head_sweep(client: BlueskyClient | None = None) -> dict:
             }
 
         async for page, actors in iter_followers(
-            client, settings.actor, limit=settings.head_sweep_max_pages
+            client, settings.actor, limit=settings.head_sweep_max_pages, raise_on_cap=True,
         ):
             pages, seen = page, seen + len(actors)
             unknown = [a for a in actors if a.get("did") not in known]
@@ -72,13 +72,12 @@ async def head_sweep(client: BlueskyClient | None = None) -> dict:
             if not unknown:
                 break  # caught up with what we already knew
             known.update(a["did"] for a in actors if a.get("did"))
-        else:
-            capped = pages >= settings.head_sweep_max_pages
-            if capped:
-                log.warning(
-                    "head sweep hit its %d-page cap with arrivals still appearing; "
-                    "the full sweep will reconcile", settings.head_sweep_max_pages,
-                )
+    except PageCapReached:
+        capped = True
+        log.warning(
+            "head sweep hit its %d-page cap with arrivals still appearing; "
+            "the full sweep will reconcile", settings.head_sweep_max_pages,
+        )
     except Exception as exc:  # noqa: BLE001 - recorded, then re-raised
         status = "failed"
         await store.finish_run(run_id, status=status, error=str(exc), api_calls=client.calls)
@@ -90,7 +89,7 @@ async def head_sweep(client: BlueskyClient | None = None) -> dict:
 
     await store.finish_run(
         run_id, status=status, completed=1, pages_fetched=pages, actors_seen=seen,
-        new_followers=arrivals, api_calls=client.calls,
+        new_followers=arrivals, api_calls=client.calls, head_capped=int(capped),
     )
     return {
         "status": status, "kind": "head", "pages": pages, "seen": seen,

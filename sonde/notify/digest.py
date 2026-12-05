@@ -57,6 +57,11 @@ class Digest:
         return bool(self.arrivals or self.returns or self.renames)
 
     @property
+    def has_important_arrivals(self) -> bool:
+        return any(person.get("standing_reason") for group in (self.arrivals, self.returns)
+                   for person in group)
+
+    @property
     def has_news(self) -> bool:
         return self.has_follower_news or bool(self.notable_interactions)
 
@@ -80,7 +85,8 @@ class Digest:
 
 
 async def gather(hours: int = 24) -> Digest:
-    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(hours=hours)
     since_iso = since.isoformat(timespec="seconds")
 
     digest = Digest(since=since_iso)
@@ -91,17 +97,26 @@ async def gather(hours: int = 24) -> Digest:
     for event in events:
         by_kind.setdefault(event["event"], []).append(event)
 
-    # Arrivals worth reading first: rank by influence, not arrival order.
-    digest.arrivals = sorted(
-        by_kind.get("followed", []),
-        key=lambda e: (e.get("influence_score") or 0), reverse=True,
-    )
+    digest.arrivals = by_kind.get("followed", [])
     digest.departures = sorted(
         by_kind.get("departed", []),
         key=lambda e: (e.get("followers_count") or 0), reverse=True,
     )
     digest.returns = by_kind.get("returned", [])
     digest.renames = by_kind.get("handle_changed", [])
+
+    if digest.arrivals or digest.returns:
+        from sonde.db.important_followers import important_arrivals
+
+        reasons = {row["did"]: row["reason"] for row in await important_arrivals(since, now)}
+        for person in digest.arrivals + digest.returns:
+            if person["did"] in reasons:
+                person["standing_reason"] = reasons[person["did"]]
+    digest.arrivals.sort(
+        key=lambda person: (bool(person.get("standing_reason")), person.get("influence_score") or 0),
+        reverse=True,
+    )
+    digest.returns.sort(key=lambda person: bool(person.get("standing_reason")), reverse=True)
 
     # The same window as the follower events, so "yesterday" means one thing.
     digest.notable_interactions = await store.notable_interactions_since(since_iso)
@@ -184,6 +199,8 @@ def _line(person: dict) -> str:
     bits = [f"@{handle}"]
     if name:
         bits.append(name)
+    if reason := person.get("standing_reason"):
+        return " · ".join([*bits, reason])
     if followers is not None:
         bits.append(f"{followers:,} followers")
     if score is not None:
@@ -213,6 +230,10 @@ def _line_html(person: dict) -> str:
 
 
 NOTABLE_TITLE = "NOTABLE LIKES AND REPOSTS YESTERDAY"
+
+
+def _important_arrivals_url() -> str:
+    return f"https://{settings.service_host}/important-followers?view=arrivals"
 
 
 def _by_post(rows: list[dict]) -> dict[str, list[dict]]:
@@ -264,6 +285,9 @@ def render_text(digest: Digest, limit: int = 25) -> str:
 
     section("NEW FOLLOWERS", digest.arrivals)
     section("RETURNED", digest.returns)
+    if digest.has_important_arrivals:
+        out.append(f"Recent important arrivals · {_important_arrivals_url()}")
+        out.append("")
 
     if digest.renames:
         out.append(f"CHANGED HANDLE ({len(digest.renames)})")
@@ -290,6 +314,8 @@ def render_text(digest: Digest, limit: int = 25) -> str:
 
 def _digest_fact(person: dict) -> str:
     """The one line under a name: how big, how relevant, and why verified."""
+    if reason := person.get("standing_reason"):
+        return reason
     bits = []
     followers = person.get("followers_count")
     if followers is not None:
@@ -360,6 +386,10 @@ def render_html(digest: Digest, limit: int = 25,
 
     out += _section("NEW FOLLOWERS", digest.arrivals, images, limit)
     out += _section("RETURNED", digest.returns, images, limit)
+    if digest.has_important_arrivals:
+        out.append(f'<tr><td style="padding:0 2px 14px;font:13px/1.6 {h.SANS};">'
+                   f'<a href="{escape(_important_arrivals_url())}">Recent important arrivals</a>'
+                   f'</td></tr>')
     out += _section("CHANGED HANDLE", digest.renames, images, limit)
 
     if digest.notable_interactions:

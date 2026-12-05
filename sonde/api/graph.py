@@ -26,12 +26,13 @@ log = logging.getLogger("sonde.graph")
 
 
 async def iter_followers(
-    client: BlueskyClient, actor: str, *, limit: int | None = None
+    client: BlueskyClient, actor: str, *, limit: int | None = None, raise_on_cap: bool = False,
 ) -> AsyncIterator[tuple[int, list[dict]]]:
     """Yield (page_number, actors) newest-follow-first.
 
     Terminates only when the API stops returning a cursor. `limit` caps the
-    number of *pages*, which is how the head sweep stays cheap.
+    number of *pages*, which is how the head sweep stays cheap. With
+    `raise_on_cap`, report a truncated read separately from cursor exhaustion.
     """
     cursor: str | None = None
     page = 0
@@ -50,6 +51,8 @@ async def iter_followers(
         if not cursor:
             return  # the ONLY valid end-of-list condition
         if limit is not None and page >= limit:
+            if raise_on_cap:
+                raise PageCapReached(f"getFollowers for {actor} still had a cursor after {limit} pages")
             return
 
 

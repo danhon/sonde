@@ -45,7 +45,10 @@ login of its own: run it behind one (Running it yourself).
 
 | Route | Description |
 |---|---|
-| `/` | Dashboard: tracked vs reported totals, verified, mutuals, growth chart, recent arrivals/departures, top 10 influential, last sync |
+| `/` | Dashboard with important followers, reputation, audience composition, growth, and recent sweeps |
+| `/important-followers` | Find followers with public standing, see why they surfaced, and browse recent important arrivals or people in confirmed circles |
+| `/reputation` | Compare important arrivals and repeat responders across two 30-day windows, with evidence and collection coverage |
+| `/audience-composition` | See occupations, current institutions, and confirmed circles across visible followers, with a comparison of recent and longer-standing followers |
 | `/followers` | Full table — sort by influence / follower count / recency / handle; filter by verified, mutual, private, minimum followers, free text |
 | `/followers/{did}` | Detail: profile, score breakdown, verification records, full event history |
 | `/influential` | Leaderboard — **by reach** or **by relevance to you** — each row decomposed |
@@ -383,11 +386,12 @@ changed or sonde did — both worth knowing.
 
 Two kinds, both off unless `SMTP_HOST`, `SMTP_USERNAME` and `NOTIFY_TO` are set.
 
-**The daily digest** (14:00 local) reports the day: arrivals ranked by
-influence, departures, returns, renames, the day's notable likes and reposts
-of your posts (grouped by post, alerted or not), and anything unhealthy,
+**The daily digest** (14:00 local) reports arrivals, returns, renames, notable
+likes and reposts of your posts (grouped by post, alerted or not), and anything unhealthy,
 including any alert of either kind given up on. A quiet day
 sends nothing; a broken day always sends.
+Important arrivals and returns lead their lists with the reason they surfaced
+and a link to the dashboard's recent important arrivals.
 
 **Verified-arrival alerts** fire as they happen — one head sweep of latency,
 about 15 minutes — when a verified account or a trusted verifier follows you.

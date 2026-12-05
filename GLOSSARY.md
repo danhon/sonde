@@ -68,6 +68,12 @@ A read of only the newest end of the follower list, to catch arrivals quickly. I
 
 ### Grouping
 
+**Audience composition**:
+The makeup of the **Operator**'s current audience as seen through what **Followers** do, their **Affiliations**, and their **Circle** memberships.
+
+**Visible audience**:
+Current **Followers** included in the **Operator**'s audience under their visibility rules.
+
 **Circle**:
 A named set of people the operator has put together privately.
 _Avoid_: group, list
@@ -94,7 +100,10 @@ An employer, university, publication or other body that people belong to.
 _Avoid_: organisation, org
 
 **Affiliation**:
-One follower's link to one institution.
+One follower's link to an **Institution**, which can reflect a current or former role.
+
+**Occupation**:
+The work a **Follower** does, supported by evidence about their role or public work.
 
 ### Ranking
 
@@ -110,6 +119,15 @@ _Avoid_: closeness, relevance
 How far a follower's own reach extends, beyond their follower count: whether they matter in general. A large account is not necessarily influential.
 _Avoid_: popularity, fame
 
+**Public standing**:
+A person's prominence beyond the **Operator**'s immediate circles, judged from evidence such as audience size, public recognition, and institutional affiliation.
+
+**Important follower**:
+A **Follower** with at least one strong, explainable indication of **Public standing**.
+
+**Reputation**:
+The **Operator**'s standing with other people. An **Important arrival** and **Sustained attention** to the operator's work are distinct kinds of evidence of reputation.
+
 **Relationship**:
 How much the operator and a person actually talk, from the interactions between them. One of three separate scores, beside influence and affinity; none is a kind of another.
 _Avoid_: closeness, engagement
@@ -120,10 +138,16 @@ A reply, quote, repost, mention or like between another account and either the *
 **Inbound interaction**:
 An **Interaction** directed at the **Operator**'s Bluesky account or a **Bot account** by another account.
 
+**Sustained attention**:
+**Inbound interactions** from the same person across at least two separate posts or conversations in a given period.
+
 **Attention scarcity**:
 The part of a relationship earned with nothing said: someone who follows very few accounts, the operator among them. Capped so it can never outrank an actual conversation.
 
 ### Telling the operator
+
+**Personal audience analytics**:
+Reporting on the **Operator**'s own Bluesky audience, including who follows them, what has changed, how people respond to their work, and what those observations suggest about the operator's **Reputation**.
 
 **Large account**:
 An account with more than 10,000 followers. A matter of size alone, not of influence.
@@ -134,6 +158,9 @@ An account that is verified, a trusted verifier, or a large account, and not hid
 
 **Notable arrival**:
 A notable account starting to follow the operator.
+
+**Important arrival**:
+An **Arrival** by someone with a strong indication of **Public standing**.
 
 **Notable like or repost**:
 A notable account liking or reposting one of the operator's posts.

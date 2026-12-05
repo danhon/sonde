@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     completed         INTEGER NOT NULL DEFAULT 0,
     status            TEXT NOT NULL DEFAULT 'running',
     pages_fetched     INTEGER NOT NULL DEFAULT 0,
+    head_capped       INTEGER,          -- NULL for head runs before this was recorded
     actors_seen       INTEGER NOT NULL DEFAULT 0,
     new_followers     INTEGER NOT NULL DEFAULT 0,
     lost_followers    INTEGER NOT NULL DEFAULT 0,

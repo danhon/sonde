@@ -1,0 +1,181 @@
+{% extends "base.html" %}
+{% macro count(value) -%}{{ '{:,}'.format(value) }}{%- endmacro %}
+{% macro count_label(key, value) -%}
+  {{ count(value) }} {{ ('arrival' if value == 1 else 'arrivals') if key == 'arrivals' else ('person' if value == 1 else 'people') }}
+{%- endmacro %}
+{% macro date_range(period) -%}
+  <time datetime="{{ period.start }}">{{ period.start.strftime('%b %d' if period.start.year == period.through.year else '%b %d, %Y') }}</time>–<time datetime="{{ period.through }}">{{ period.through.strftime('%b %d, %Y') }}</time>
+{%- endmacro %}
+{% macro name(person) -%}{{ person.display_name or person.handle or person.did }}{%- endmacro %}
+{% macro response_records(rows) %}
+<ul class="mt-2 space-y-1">
+  {% for response in rows %}
+  <li class="flex flex-wrap items-baseline gap-x-2 text-xs text-slate-600">
+    <time datetime="{{ response.occurred_at.isoformat() }}">{{ response.occurred_at.strftime('%b %d, %H:%M') }}</time>
+    {% if response.record_url %}<a class="text-red-800 hover:underline" href="{{ response.record_url }}">{{ response.kind | capitalize }}</a>
+    {% else %}<span>{{ response.kind | capitalize }}</span>{% endif %}
+    <a class="text-red-800 hover:underline" href="{{ response.target_url }}">Your post</a>
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+{% macro observation_list(key, period, observations) %}
+<ul class="mt-2 divide-y divide-slate-100">
+  {% for person in observations %}
+  {% if key == 'arrivals' %}
+  <li class="break-words py-3">
+    <a href="{{ person.detail_url }}" class="font-semibold text-red-800 hover:underline">{{ name(person) }}</a>
+    <span class="text-xs text-slate-600">{{ 'Returned' if person.event == 'returned' else 'Followed' }}
+      <time datetime="{{ person.detected_at.isoformat() }}">{{ person.detected_at.strftime('%b %d') }}</time>
+    </span>
+    <p class="mt-1 text-sm text-slate-700">{{ person.reason }}</p>
+  </li>
+  {% else %}
+  <li class="py-2">
+    <details>
+      <summary class="cursor-pointer break-words py-1 text-sm text-slate-700">
+        <span class="font-semibold text-slate-900">{{ name(person) }}</span>
+        <span class="ml-1">{{ count(person.units) }} {{ 'posts or conversations' if key == 'responders' else ('conversations' if key == 'replies' else 'posts') }}</span>
+      </summary>
+      <div class="mt-1 border-l border-slate-200 pl-3 text-sm">
+        <a href="{{ person.profile_url }}" class="break-words text-red-800 hover:underline">{{ '@' ~ person.handle if person.handle else 'Bluesky profile' }}</a>
+        {{ response_records(person.responses) }}
+        {% if person.response_total > person.responses|length %}
+        <a href="{{ evidence_url(key, period, person=person.did) }}" class="mt-2 inline-block font-semibold text-red-800 hover:underline">View all {{ count(person.response_total) }} responses</a>
+        {% endif %}
+      </div>
+    </details>
+  </li>
+  {% endif %}
+  {% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro coverage(key, period, signal) %}
+  {% set period_count = signal[period ~ '_count'] %}
+  <p class="mt-2 text-sm text-slate-700">
+    {% if period_count is none %}No qualifying records captured · Coverage incomplete
+    {% elif not signal[period ~ '_covered'] %}{{ count_label(key, period_count) }} captured · Coverage incomplete
+    {% else %}{{ count_label(key, period_count) }} captured{% endif %}
+  </p>
+  {% if key == 'replies' and report[period].unconfirmed_replies %}
+  {% set unconfirmed = report[period].unconfirmed_replies %}
+  <p class="mt-2 text-xs text-slate-600">{{ count(unconfirmed) }} inbound {{ 'reply' if unconfirmed == 1 else 'replies' }} with an unconfirmed parent could not be assigned to a conversation.</p>
+  {% elif key == 'responders' and report[period].unconfirmed_replies %}
+  <p class="mt-2 text-xs text-slate-600">Some replies have an unconfirmed parent. <a href="{{ report.signals.replies.href }}" class="text-red-800 hover:underline">See reply coverage</a>.</p>
+  {% endif %}
+  {% if (key == 'responders' and report[period].unconfirmed_threads) or (key == 'replies' and report[period].unconfirmed_reply_threads) %}
+  <p class="mt-2 text-xs text-slate-600">Sonde could not confirm the conversation for some responses.</p>
+  {% endif %}
+{% endmacro %}
+
+{% block title %}Reputation — sonde{% endblock %}
+{% block content %}
+{% if report.selection %}
+{% set selected = report.selection %}
+{% set key = selected.signal %}
+{% set period = selected.period %}
+{% set signal = report.signals[key] %}
+<header class="border-b border-slate-300 pb-4">
+  {% if selected.person %}
+  <a href="{{ evidence_url(key, period) }}" class="text-sm font-semibold text-red-800 hover:underline">← {{ signal.label }} roster</a>
+  <h1 class="mt-2 break-words text-2xl font-semibold tracking-tight">{{ name(selected.person) }} · {{ signal.label }}</h1>
+  {% else %}
+  <a href="{{ signal.href }}" class="text-sm font-semibold text-red-800 hover:underline">← Reputation comparison</a>
+  <h1 class="mt-2 text-2xl font-semibold tracking-tight">{{ signal.label }}</h1>
+  {% endif %}
+  <p class="mt-2 text-sm text-slate-700">{{ 'Latest' if period == 'current' else 'Preceding' }} 30 days · {{ date_range(report[period]) }} UTC</p>
+  {% if not selected.person %}{{ coverage(key, period, signal) }}{% endif %}
+</header>
+<div class="mt-5 rounded-lg border border-slate-200 bg-white p-4">
+  {% if selected.rows %}
+  <p class="text-sm text-slate-600">Showing {{ count(selected.first) }}–{{ count(selected.last) }} of {{ count(selected.total) }}</p>
+  {% if selected.person %}
+  <a href="{{ selected.person.profile_url }}" class="mt-2 inline-block text-sm font-semibold text-red-800 hover:underline">Bluesky profile</a>
+  {{ response_records(selected.rows) }}
+  {% else %}
+  {{ observation_list(key, period, selected.rows) }}
+  {% endif %}
+  {% else %}
+  <p class="text-sm text-slate-600">No records on this page.</p>
+  {% endif %}
+  {% if selected.page > 1 or selected.has_next %}
+  <nav aria-label="Evidence pages" class="mt-4 flex flex-wrap gap-4 border-t border-slate-200 pt-3 text-sm font-semibold text-red-800">
+    {% set did = selected.person.did if selected.person else none %}
+    {% if selected.page > 1 %}
+    <a rel="prev" class="hover:underline" href="{{ evidence_url(key, period, page=selected.page - 1, person=did) }}">← Previous page</a>
+    {% endif %}
+    {% if selected.has_next %}
+    <a rel="next" class="hover:underline" href="{{ evidence_url(key, period, page=selected.page + 1, person=did) }}">Next page →</a>
+    {% endif %}
+  </nav>
+  {% endif %}
+</div>
+{% else %}
+<header class="border-b border-slate-300 pb-4">
+  <h1 class="text-2xl font-semibold tracking-tight">Reputation</h1>
+  <p class="mt-2 text-sm text-slate-700">
+    The latest 30 complete days ({{ date_range(report.current) }}) and the preceding 30 days ({{ date_range(report.previous) }}). Dates use UTC.
+  </p>
+  {% if not report.operator_resolved %}
+  <p class="mt-2 text-sm text-slate-700">Sonde needs the operator’s Bluesky DID to identify responses to your posts.</p>
+  {% endif %}
+</header>
+
+<ul class="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5" aria-label="Reputation signals">
+  {% for key, signal in report.signals.items() %}
+  <li class="min-w-0 rounded-lg border border-slate-300 bg-white p-4">
+    <a href="#{{ key }}" class="font-semibold text-red-800 hover:underline">{{ signal.label }}</a>
+    <p class="mt-2 text-lg font-semibold tabular-nums">
+      {% if signal.current_count is not none %}
+      {{ count_label(key, signal.current_count) }}
+      {% else %}
+      Coverage incomplete
+      {% endif %}
+    </p>
+    <p class="mt-1 text-sm text-slate-600">
+      {% if signal.delta is none %}
+      Change unavailable
+      {% elif signal.delta > 0 %}
+      {{ count(signal.delta) }} more than the preceding 30 days
+      {% elif signal.delta < 0 %}
+      {{ count(-signal.delta) }} fewer than the preceding 30 days
+      {% else %}
+      Same count as the preceding 30 days
+      {% endif %}
+    </p>
+  </li>
+  {% endfor %}
+</ul>
+
+<details class="mt-5 rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-700">
+  <summary class="cursor-pointer font-semibold">How Sonde counts these signals</summary>
+  <ul class="mt-3 list-disc space-y-2 pl-5">
+    <li>Important arrivals use the date Sonde detected the follow and the evidence for each person’s public standing available today. A return counts as another arrival.</li>
+    <li>Sustained attention means one person responded across at least two posts or conversations, in any mix of likes, replies, and public shares. Sonde counts a known conversation once. The repeat counts show each kind of response on its own. Public shares include quotes and reposts.</li>
+    <li>Arrival comparisons require a completed follower baseline and successful follower sweeps spanning the period, up to {{ 2 * settings.head_sweep_minutes }} minutes apart. Each head sweep must have recorded whether it reached the page limit.</li>
+    <li>Response comparisons require recorded notification scans spanning both periods without gaps. Sustained attention and repeat reply comparisons also require confirmed reply parents and enough post or thread history to identify distinct conversations.</li>
+  </ul>
+</details>
+
+{% for key, signal in report.signals.items() %}
+<section id="{{ key }}" aria-labelledby="{{ key }}-heading" class="mt-8 scroll-mt-4">
+  <h2 id="{{ key }}-heading" class="border-b border-slate-300 pb-2 text-xl font-semibold tracking-tight">{{ signal.label }}</h2>
+  <div class="mt-3 grid grid-cols-1 gap-4 lg:grid-cols-2">
+    {% for period, period_label in [('current', 'Latest 30 days'), ('previous', 'Preceding 30 days')] %}
+    {% set observations = signal[period ~ '_evidence'] %}
+    <div class="min-w-0 rounded-lg border border-slate-200 bg-white p-4">
+      <h3 class="font-semibold">{{ period_label }}</h3>
+      <p class="mt-1 text-xs text-slate-600">{{ date_range(report[period]) }}</p>
+      {{ coverage(key, period, signal) }}
+      {% if observations %}
+      {{ observation_list(key, period, observations) }}
+      <a href="{{ evidence_url(key, period) }}" class="mt-3 inline-block text-sm font-semibold text-red-800 hover:underline">View full {{ 'arrival list' if key == 'arrivals' else 'responder roster' }} →</a>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endfor %}
+{% endif %}
+{% endblock %}

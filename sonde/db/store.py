@@ -141,6 +141,7 @@ MIGRATIONS: dict[str, list[tuple[str, str]]] = {
         # absorbed it, rather than looking like it was thrown away.
         ("merged_into", "TEXT"),
     ],
+    "sync_runs": [("head_capped", "INTEGER")],
     "interactions": [("reply_parent", "TEXT")],
     "group_members": [
         ("decided_at", "TEXT"),
@@ -1100,7 +1101,7 @@ async def finish_run(run_id: int, **fields: Any) -> None:
     db = await _db()
     fields.setdefault("ended_at", utcnow())
     allowed = {
-        "ended_at", "completed", "status", "pages_fetched", "actors_seen",
+        "ended_at", "completed", "status", "pages_fetched", "head_capped", "actors_seen",
         "new_followers", "lost_followers", "profiles_hydrated", "api_calls", "error",
     }
     sets = {k: v for k, v in fields.items() if k in allowed}
