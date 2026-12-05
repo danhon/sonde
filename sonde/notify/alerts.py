@@ -40,7 +40,7 @@ from email.message import EmailMessage
 
 from sonde.config import settings
 from sonde.db import store
-from sonde.notify import email_html
+from sonde.notify import email_html, smtp
 from sonde.notify.avatars import avatars
 
 log = logging.getLogger("sonde.alerts")
@@ -205,23 +205,13 @@ def build_message(rows: list[dict],
 
 async def send(rows: list[dict]) -> bool:
     """Returns True if an email actually went out."""
-    import aiosmtplib
-
     try:
         images = await avatars(rows)
     except Exception:  # noqa: BLE001 - a picture is never worth the email
         log.exception("avatar fetch failed; sending the email with initials")
         images = {}
 
-    await aiosmtplib.send(
-        build_message(rows, images),
-        hostname=settings.smtp_host,
-        port=settings.smtp_port,
-        username=settings.smtp_username,
-        password=settings.smtp_password,
-        use_tls=settings.smtp_port == 465,
-        start_tls=settings.smtp_port != 465,
-    )
+    await smtp.send(build_message(rows, images))
     return True
 
 

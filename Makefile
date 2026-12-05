@@ -31,12 +31,11 @@ email-preview:
 	uv run python -m sonde.notify.preview --out $$(mktemp -d -t sonde-email-preview-XXXXXX)
 
 # Run it yourself, in Docker: http://127.0.0.1:8090 (compose.override.yml).
-# Needs a .env (cp .env.example .env, then set BLUESKY_ACTOR). Its own compose
+# Uses its own compose
 # project, with only this repo's compose files, so it can't take over a
 # deployment's container on the same host. The container runs as uid 10001:
 # an ACL lets it write on Linux. Docker Desktop on macOS maps ownership.
 run:
-	@test -f .env || { echo 'Create .env from .env.example and set BLUESKY_ACTOR to a Bluesky handle or DID.' >&2; exit 1; }
 	mkdir -p backups logs
 	chmod 700 backups logs
 	@if [ "$$(uname -s)" = Linux ] && ! setfacl -m u:10001:rwx backups logs; then \

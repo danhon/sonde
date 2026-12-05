@@ -329,8 +329,9 @@ def attach_scheduler(app: FastAPI) -> AsyncIOScheduler:
     # reachable from the request handlers.
     app.state.scheduler = scheduler
 
-    @app.on_event("startup")
-    async def _startup() -> None:
+    async def start_scheduler() -> None:
+        if scheduler.running:
+            return
         await store.connect()
         await bot_store.sync_accounts(bot_accounts, datetime.now(timezone.utc))
         # A restart mid-job leaves rows stuck at `running` forever.
@@ -356,9 +357,19 @@ def attach_scheduler(app: FastAPI) -> AsyncIOScheduler:
                     "overdue after restart, catching up: %s", ", ".join(caught)
                 )
 
+    app.state.start_scheduler = start_scheduler
+
+    @app.on_event("startup")
+    async def _startup() -> None:
+        from sonde.web.setup import import_pending
+
+        if settings.actor and not import_pending(app):
+            await start_scheduler()
+
     @app.on_event("shutdown")
     async def _shutdown() -> None:
-        scheduler.shutdown(wait=False)
+        if scheduler.running:
+            scheduler.shutdown(wait=False)
         await store.close()
 
     return scheduler

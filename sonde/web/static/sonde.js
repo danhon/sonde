@@ -2,6 +2,31 @@
 // script-src 'self' (sonde/web/headers.py). No inline script or on…= handlers
 // in templates: put behaviour here.
 
+(function () {
+  const progress = document.querySelector("[data-setup-progress]");
+  if (!progress) return;
+
+  async function poll() {
+    try {
+      const response = await fetch("/setup/import-status");
+      if (!response.ok) throw new Error("Progress unavailable");
+      const result = await response.json();
+      if (result.status !== "running") {
+        window.location.reload();
+        return;
+      }
+      progress.textContent = result.pages
+        ? `${result.pages} ${result.pages === 1 ? "page" : "pages"} fetched · ${result.detail}`
+        : "Waiting for the first page from Bluesky…";
+    } catch {
+      progress.textContent = "Waiting to reconnect to Sonde…";
+    }
+    window.setTimeout(poll, 1500);
+  }
+
+  window.setTimeout(poll, 1000);
+})();
+
 // An avatar that fails to load hides itself, leaving the grey placeholder
 // behind it. `error` doesn't bubble, so listen in the capture phase; and an
 // image can fail before this script runs, so sweep for those once as well.
@@ -22,6 +47,7 @@
   const bar  = document.getElementById("activity-bar");
   const fill = document.getElementById("activity-fill");
   const next = document.getElementById("activity-next");
+  if (!dot || !text || !bar || !fill || !next) return;
 
   // 3s while something runs, 15s when idle. A static page can't show a
   // 40-second sweep; a 3s poll when nothing is happening is just waste.

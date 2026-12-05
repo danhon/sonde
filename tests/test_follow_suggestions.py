@@ -138,9 +138,8 @@ async def test_direct_replies_can_surface_a_nonfollower_but_one_way_signals_cann
 async def test_candidate_and_source_visibility_are_enforced_before_eligibility(db, client, monkeypatch):
     from sonde.web import follow_suggestions
 
-    monkeypatch.setattr(follow_suggestions, "settings", replace(
-        settings, respect_no_unauthenticated=True, actor="operatordefault.bsky.social",
-    ))
+    monkeypatch.setenv("BLUESKY_ACTOR", "operatordefault.bsky.social")
+    monkeypatch.setattr(follow_suggestions, "settings", replace(settings, respect_no_unauthenticated=True))
     await add_profiles(db, "publicone", "publictwo", "hiddensource", "privatesource", "public",
                        "overlap", "secret", "missing", "invalid", "already", "self", "operatordefault",
                        followers=("hiddensource", "secret"))

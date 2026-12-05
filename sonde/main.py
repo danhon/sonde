@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import logging
 import sys
+from collections.abc import Awaitable
 
 import uvicorn
 
@@ -137,6 +138,16 @@ async def _run_backup() -> int:
         await store.close()
 
 
+def _run_job(job: Awaitable[int]) -> int:
+    from sonde.api.auth import load_browser_credentials
+
+    async def configured_job() -> int:
+        await load_browser_credentials()
+        return await job
+
+    return asyncio.run(configured_job())
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sonde", description="Bluesky follower tracker")
     parser.add_argument("--once", action="store_true", help="run one full sweep and exit")
@@ -153,31 +164,42 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--alerts", action="store_true",
                         help="email any verified arrivals not yet alerted, and exit")
     parser.add_argument("--schedule", action="store_true", help="web UI plus scheduled sweeps")
+    parser.add_argument("--setup-code", action="store_true",
+                        help="replace and print the one-time setup code for an unclaimed installation")
     args = parser.parse_args(argv)
 
-    if not settings.actor.strip():
-        parser.error("set BLUESKY_ACTOR in .env to a Bluesky handle or DID")
+    if args.setup_code:
+        from sonde.installation import issue_code
+
+        if code := issue_code():
+            print(code)
+            return 0
+        parser.error("this installation already has a Bluesky account")
+
+    if any((args.once, args.head, args.hydrate, args.rescore, args.follows, args.institutions,
+            args.rosters, args.affinity, args.backup, args.alerts)) and not settings.actor:
+        parser.error("set up the account in the browser or configure BLUESKY_ACTOR")
 
     _configure_logging()
 
     if args.once or args.head:
-        return asyncio.run(_run_once("head" if args.head else "full"))
+        return _run_job(_run_once("head" if args.head else "full"))
     if args.hydrate:
-        return asyncio.run(_run_hydrate(args.limit))
+        return _run_job(_run_hydrate(args.limit))
     if args.rescore:
-        return asyncio.run(_run_rescore())
+        return _run_job(_run_rescore())
     if args.follows:
-        return asyncio.run(_run_follows())
+        return _run_job(_run_follows())
     if args.institutions:
-        return asyncio.run(_run_institutions())
+        return _run_job(_run_institutions())
     if args.rosters:
-        return asyncio.run(_run_simple("rosters", args.limit))
+        return _run_job(_run_simple("rosters", args.limit))
     if args.affinity:
-        return asyncio.run(_run_simple("affinity", args.limit))
+        return _run_job(_run_simple("affinity", args.limit))
     if args.backup:
         return asyncio.run(_run_backup())
     if args.alerts:
-        return asyncio.run(_run_alerts())
+        return _run_job(_run_alerts())
 
     from sonde.web.app import app
 

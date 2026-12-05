@@ -24,8 +24,9 @@ def _no_cache():
 
 @pytest.fixture
 def configured(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
     monkeypatch.setattr(version, "settings", dataclasses.replace(
-        settings, build_sha="aaaaaaa", github_token="t",
+        settings, build_sha="aaaaaaa",
         github_repo="danhon/sonde", github_branch="main"))
 
 
@@ -53,9 +54,8 @@ def fake_github(monkeypatch, *, status=200, payload=None):
 async def test_without_a_token_it_says_it_cannot_tell(monkeypatch):
     """The dangerous failure would be reporting "up to date" when it simply has
     no way to know."""
-    monkeypatch.setattr(version, "settings",
-                        dataclasses.replace(settings, build_sha="aaaaaaa",
-                                            github_token=""))
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(version, "settings", dataclasses.replace(settings, build_sha="aaaaaaa"))
 
     result = await version.build_status()
 
@@ -66,9 +66,8 @@ async def test_without_a_token_it_says_it_cannot_tell(monkeypatch):
 async def test_an_unstamped_build_says_so(monkeypatch):
     """`dev` means it was not built by make deploy, so there is nothing to
     compare and the reason is worth saying."""
-    monkeypatch.setattr(version, "settings",
-                        dataclasses.replace(settings, build_sha="dev",
-                                            github_token="t"))
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setattr(version, "settings", dataclasses.replace(settings, build_sha="dev"))
 
     result = await version.build_status()
 
@@ -189,8 +188,7 @@ async def test_the_build_stamp_opens_a_panel(db):
 
 
 async def test_the_endpoint_answers_json(db, monkeypatch):
-    monkeypatch.setattr(version, "settings",
-                        dataclasses.replace(settings, github_token=""))
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     with TestClient(create_app()) as client:
         response = client.get("/build")
 

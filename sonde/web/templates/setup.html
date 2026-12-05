@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Set up Sonde</title>
+  <link rel="stylesheet" href="{{ static_url('app.css') }}">
+  {% if phase == 'import' and progress.status == 'running' %}
+  <script defer src="{{ static_url('sonde.js') }}"></script>
+  {% endif %}
+</head>
+<body class="min-h-screen bg-slate-100 text-slate-900 antialiased">
+  <header class="border-b-2 border-slate-900 bg-white">
+    <div class="mx-auto max-w-xl px-4 py-4 font-mono text-xl font-semibold sm:px-6">sonde</div>
+  </header>
+  <main class="mx-auto max-w-xl px-4 py-8 sm:px-6 sm:py-12">
+    <div class="space-y-5 border border-slate-300 bg-white p-5 sm:p-8">
+    {% if phase == 'claim' %}
+      <h1 class="text-2xl font-semibold tracking-tight">Set up Sonde</h1>
+      <p class="text-sm text-slate-600">Choose the Bluesky account whose followers you want to track.</p>
+      {% if error %}<p role="alert" class="border-l-2 border-red-800 bg-red-50 p-3 text-sm text-red-800">{{ error }}</p>{% endif %}
+      <form action="/setup/resolve" method="post" class="space-y-5">
+        <div>
+          <label for="setup-code" class="block text-sm font-semibold">Setup code</label>
+          <input id="setup-code" name="code" type="password" required maxlength="128" autocomplete="off"
+                 aria-describedby="setup-code-help" class="mt-1 w-full border border-slate-300 px-3 py-2 font-mono text-sm">
+          <p id="setup-code-help" class="mt-1 text-sm text-slate-600">Find the one-time code in your private container console or deployment logs.</p>
+        </div>
+        <div>
+          <label for="setup-actor" class="block text-sm font-semibold">Bluesky handle or DID</label>
+          <input id="setup-actor" name="actor" value="{{ actor or '' }}" required maxlength="253"
+                 autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="name.bsky.social"
+                 class="mt-1 w-full border border-slate-300 px-3 py-2 font-mono text-sm">
+        </div>
+        <button type="submit" class="border border-slate-900 bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Find account</button>
+      </form>
+    {% elif phase == 'confirm' %}
+      <h1 class="text-2xl font-semibold tracking-tight">Confirm account</h1>
+      <dl class="space-y-2 border-y border-slate-200 py-4 text-sm">
+        {% if name %}<div><dt class="font-semibold">Display name</dt><dd class="break-words">{{ name }}</dd></div>{% endif %}
+        <div><dt class="font-semibold">Handle</dt><dd class="break-all">@{{ account.handle }}</dd></div>
+        <div><dt class="font-semibold">DID</dt><dd class="break-all font-mono">{{ account.did }}</dd></div>
+      </dl>
+      <p class="text-sm text-slate-600">Sonde will now import the account’s public followers.</p>
+      <form action="/setup/confirm" method="post" class="flex flex-wrap items-center gap-4">
+        <input type="hidden" name="selection" value="{{ selection }}">
+        <button type="submit" class="border border-slate-900 bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Confirm and import</button>
+        <a href="/setup" class="text-sm text-red-800 underline">Choose a different account</a>
+      </form>
+    {% elif phase == 'import' %}
+      <h1 class="text-2xl font-semibold tracking-tight">Follower import</h1>
+      <p class="break-all text-sm text-slate-600">@{{ account.handle }}</p>
+      {% if progress.status == 'complete' %}
+      <p class="text-sm text-emerald-700">Import complete. Your reports are ready.</p>
+      <a href="/" class="inline-block border border-slate-900 bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Open dashboard</a>
+      {% elif progress.status == 'running' %}
+      <div data-setup-import role="status" aria-live="polite" class="border-l-2 border-slate-900 bg-slate-100 p-3 text-sm">
+        <p class="font-semibold">Importing public followers</p>
+        <p data-setup-progress class="mt-1 text-slate-600">{% if progress.pages %}{{ progress.pages }} pages fetched · {{ progress.detail }}{% else %}Waiting for the first page from Bluesky…{% endif %}</p>
+      </div>
+      <a href="/setup/import" class="inline-block text-sm text-red-800 underline">Refresh progress</a>
+      {% else %}
+      <p role="alert" class="border-l-2 border-red-800 bg-red-50 p-3 text-sm text-red-800">
+        The import did not finish. Check that this profile is visible on Bluesky and that your container can reach Bluesky, then retry. You can also look for a Bluesky error in the container logs.
+      </p>
+      <form action="/setup/import/retry" method="post">
+        <button type="submit" class="border border-slate-900 bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Retry import</button>
+      </form>
+      {% endif %}
+    {% elif phase == 'blocked' %}
+      <h1 class="text-2xl font-semibold tracking-tight">This volume has existing Sonde data</h1>
+      <p class="text-sm text-slate-600">Restore the original <code>BLUESKY_ACTOR</code> in your deployment and restart Sonde to open its reports. To track a new account, start a separate instance with an empty volume.</p>
+    {% else %}
+      <h1 class="text-2xl font-semibold tracking-tight">Setup is unavailable</h1>
+      <p class="text-sm text-slate-600">Another setup request may already have claimed this installation.</p>
+      <a href="/" class="text-sm text-red-800 underline">Open Sonde</a>
+    {% endif %}
+    </div>
+  </main>
+</body>
+</html>

@@ -58,7 +58,7 @@ ENV DB_PATH="/data/sonde.db" \
     WEB_HOST="0.0.0.0" \
     WEB_PORT="8090"
 
-RUN mkdir -p /data /backup && chown -R appuser:appuser /data /backup
+RUN mkdir -p /data /backup /logs && chown -R appuser:appuser /data /backup /logs
 
 EXPOSE 8090
 

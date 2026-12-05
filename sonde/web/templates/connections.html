@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Bluesky and email connections · sonde{% endblock %}
+{% block content %}
+<div class="max-w-xl space-y-8">
+  <div>
+    <a href="/settings" class="text-sm text-red-800 underline">Settings</a>
+    <h1 class="mt-2 text-2xl font-semibold tracking-tight">Bluesky and email connections</h1>
+  </div>
+  {% if error %}<p role="alert" class="border-l-2 border-red-800 bg-red-50 p-3 text-sm text-red-800">{{ error }}</p>{% endif %}
+  <section class="space-y-4 border border-slate-300 bg-white p-5">
+    <h2 class="text-lg font-semibold">Bluesky app password</h2>
+    <p class="text-sm text-slate-600">An app password adds follow dates, interaction reports and follow-back for accounts hosted on bsky.social.</p>
+    {% if env_app_password %}
+    <p class="text-sm">Managed by your deployment.</p>
+    {% else %}
+      {% if auth.configured %}
+      <p class="text-sm">{% if auth.authenticated %}Connected as @{{ auth.handle }}.{% elif auth.error %}Could not sign in. Check your app password and save a replacement.{% else %}App password saved. Sonde will use it on the next authenticated sync.{% endif %}</p>
+      {% endif %}
+      <form action="/settings/connections/bluesky" method="post" class="space-y-3">
+        <div>
+          <label for="app-password" class="block text-sm font-semibold">App password</label>
+          <input id="app-password" name="password" type="password" required maxlength="32" autocomplete="new-password"
+                 aria-describedby="app-password-help" class="mt-1 w-full border border-slate-300 px-3 py-2 font-mono text-sm">
+          <p id="app-password-help" class="mt-1 text-sm text-slate-600">Create one in Bluesky under Settings → Privacy and security → App passwords.</p>
+        </div>
+        <button type="submit" class="border border-slate-900 bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Save app password</button>
+      </form>
+      {% if auth.configured %}
+      <form action="/settings/connections/bluesky/remove" method="post">
+        <button type="submit" class="text-sm text-red-800 underline">Remove app password</button>
+      </form>
+      {% endif %}
+    {% endif %}
+  </section>
+  <section class="space-y-4 border border-slate-300 bg-white p-5">
+    <h2 class="text-lg font-semibold">Email delivery</h2>
+    <p class="text-sm text-slate-600">Connect an SMTP mail service to receive the daily digest and enabled alerts.</p>
+    {% if env_email %}
+    <p class="text-sm">Managed by your deployment.</p>
+    {% else %}
+      {% if browser_email %}<p class="text-sm">Email delivery is configured. To update it, enter the full connection details again.</p>{% endif %}
+      <form action="/settings/connections/email" method="post" class="space-y-3">
+        <div class="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label for="smtp-host" class="block text-sm font-semibold">SMTP host</label>
+            <input id="smtp-host" name="host" required maxlength="253" placeholder="smtp.example.com" autocapitalize="none"
+                   class="mt-1 w-full border border-slate-300 px-3 py-2 text-sm">
+          </div>
+          <div>
+            <label for="smtp-port" class="block text-sm font-semibold">SMTP port</label>
+            <input id="smtp-port" name="port" type="number" required min="1" max="65535" placeholder="465"
+                   class="mt-1 w-full border border-slate-300 px-3 py-2 text-sm">
+          </div>
+        </div>
+        <div>
+          <label for="smtp-username" class="block text-sm font-semibold">SMTP username and sender email</label>
+          <input id="smtp-username" name="username" type="email" required maxlength="254" autocomplete="off"
+                 class="mt-1 w-full border border-slate-300 px-3 py-2 text-sm">
+        </div>
+        <div>
+          <label for="smtp-recipient" class="block text-sm font-semibold">Recipient email</label>
+          <input id="smtp-recipient" name="recipient" type="email" required maxlength="254" autocomplete="off"
+                 class="mt-1 w-full border border-slate-300 px-3 py-2 text-sm">
+        </div>
+        <div>
+          <label for="smtp-password" class="block text-sm font-semibold">SMTP password</label>
+          <input id="smtp-password" name="password" type="password" required maxlength="1024" autocomplete="new-password"
+                 class="mt-1 w-full border border-slate-300 px-3 py-2 font-mono text-sm">
+        </div>
+        <button type="submit" class="border border-slate-900 bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Save email settings</button>
+      </form>
+      {% if browser_email %}
+      <form action="/settings/connections/email/remove" method="post">
+        <button type="submit" class="text-sm text-red-800 underline">Remove email settings</button>
+      </form>
+      {% endif %}
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

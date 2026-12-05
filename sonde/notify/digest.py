@@ -23,6 +23,7 @@ from html import escape
 
 from sonde.config import settings
 from sonde.db import store
+from sonde.notify import smtp
 from sonde.notify import email_html as h
 from sonde.notify.avatars import avatars
 from sonde.notify.interaction_alerts import describe as describe_interaction
@@ -390,8 +391,6 @@ def build_message(digest: Digest,
 
 async def send(digest: Digest) -> bool:
     """Returns True if an email actually went out."""
-    import aiosmtplib
-
     if not settings.smtp_configured:
         log.info("digest not sent — SMTP is not configured")
         return False
@@ -401,15 +400,7 @@ async def send(digest: Digest) -> bool:
     except Exception:  # noqa: BLE001 - a picture is never worth the email
         log.exception("avatar fetch failed; sending the digest with initials")
         images = {}
-    await aiosmtplib.send(
-        build_message(digest, images),
-        hostname=settings.smtp_host,
-        port=settings.smtp_port,
-        username=settings.smtp_username,
-        password=settings.smtp_password,
-        use_tls=settings.smtp_port == 465,
-        start_tls=settings.smtp_port != 465,
-    )
+    await smtp.send(build_message(digest, images))
     return True
 
 

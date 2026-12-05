@@ -1,7 +1,7 @@
 # sonde
 
 A follower tracker for [Bluesky](https://bsky.app). Sweeps who follows
-[@danhon.com](https://bsky.app/profile/danhon.com), tracks arrivals and
+any selected public Bluesky account, tracks arrivals and
 departures over time, shows which followers are **verified**, and ranks which
 ones are **influential** — with a score it can explain.
 
@@ -165,13 +165,16 @@ collection problem. It uses the existing SMTP settings.
 
 ## Configuration
 
-Copy `.env.example` to `.env` and fill it in. **Never commit `.env`.**
+Browser setup handles the account selection and optional connections. For
+deployment settings, copy `.env.example` to `.env` and fill in the settings
+you need. **Never commit `.env`.**
 
 ```env
 # The hostname sonde's emails link to
 SERVICE_HOST=sonde.example.com
 
-# Required. Enter the Bluesky handle (without @) or DID whose followers to track.
+# Leave blank for browser setup. Existing environment-managed installations
+# keep the original Bluesky handle (without @) or DID here.
 BLUESKY_ACTOR=
 
 # Bluesky API
@@ -203,7 +206,7 @@ TIER3_TOP_N=500
 #   python -c "import secrets; print(secrets.token_urlsafe(32))"
 SONDE_API_TOKENS=
 
-# Email. Blank SMTP_HOST means nothing is ever sent — see "Email" below.
+# Email. Leave these blank to manage delivery in the browser.
 SMTP_HOST=
 SMTP_USERNAME=
 SMTP_PASSWORD=
@@ -217,11 +220,8 @@ TZ=America/Los_Angeles
 ```
 ## Running it yourself
 
-Sonde is MIT-licensed ([LICENSE](LICENSE)). Install Git, Make and Docker with
-the Compose plugin. On Linux, install your distribution's `acl` package and
-use a filesystem that supports ACLs. `make run`
-uses `setfacl` to give the container's user (UID 10001) access to the backup and
-log directories.
+Sonde is MIT-licensed ([LICENSE](LICENSE)). Install Git and Docker with
+Compose v2.24 or newer.
 
 Choose a release tag or full commit SHA. The commands below pin the current
 checkout and print its full SHA so you can use it again on another machine.
@@ -232,60 +232,104 @@ cd sonde
 SONDE_REVISION=$(git rev-parse HEAD)  # or set this to a release tag or full commit SHA
 git switch --detach "$SONDE_REVISION"
 git rev-parse HEAD
-cp .env.example .env
-${EDITOR:-vi} .env
+docker compose -p sonde-local up --build
 ```
 
-Set `BLUESKY_ACTOR` to the Bluesky handle (without `@`) or DID you want to
-track. The public follower import needs only that setting. Leave the app
-password, API tokens and SMTP settings blank for this setup.
+Open [Sonde on this machine](http://127.0.0.1:8090). Copy the **Sonde setup
+code** from your container console, enter it alongside a Bluesky handle or
+DID, and check the resolved account before selecting **Confirm and import**.
+The code expires after 30 minutes and can claim the installation once. The
+import starts automatically and shows pages fetched and followers seen. If
+the import fails, check the message on the page and select **Retry import**.
+When Sonde says the reports are ready, select **Open dashboard**. Docker's
+`healthy` status means the web server responds, including during setup and
+import. A successful import can have zero followers.
+
+If the code expires, restart the unclaimed container to see a fresh one in
+its startup output. An operator with a private Docker terminal can also
+replace the code with `docker compose -p sonde-local exec -T app sonde --setup-code`.
+
+For more detail on a failed import, check the container logs.
 
 ```bash
-make run
+docker compose -p sonde-local logs --tail=100 app
 ```
 
-Open [Sonde on this machine](http://127.0.0.1:8090). The scheduler starts the
-first follower import automatically. The activity strip says **Importing
-followers** and shows the pages fetched and followers seen as they come in.
-When it finishes, refresh the dashboard, check that the **full** sweep in
-**Recent sweeps** says `ok`, and open **Followers** to see the imported rows.
-Docker's `healthy` status means the web server responds. The successful full
-sweep marks import readiness, including for an account with zero followers.
+Direct Compose runs store backups and logs in named volumes by default. On
+an existing direct Compose deployment that reads `./backups` or `./logs`, set
+`BACKUP_HOST_DIR=./backups` and `SONDE_LOG_DIR=./logs` to keep those host mounts.
+`make run` supplies those values and prepares the folders for UID 10001 using
+`setfacl` on Linux.
 
-If the first import fails, check **Settings → Recent runs** and the service logs
-for the error. To correct a misconfigured handle or DID, stop Sonde, edit
-`.env`, and run `make run` again. For a temporary error, retry from
-**Settings → Full sweep**.
+### Optional connections
 
-```bash
-docker compose -p sonde-local -f compose.yml -f compose.override.yml logs --tail=100 app
-```
+Open **Settings → Manage Bluesky and email connections** to add, replace or
+remove a Bluesky app password or SMTP connection. Generate a dedicated app
+password in Bluesky. Sonde uses it on the next authenticated sync for the
+selected account. Browser app-password connections use `bsky.social`.
+
+For email, supply the SMTP host and port, the sender email used as the SMTP
+username, the recipient, and the provider's SMTP password. Use port 465 for
+implicit TLS or your provider's STARTTLS port. Sonde uses the deployment's
+`SERVICE_HOST` as the destination hostname for links in emails. Set it to
+the hostname of your authenticated HTTPS deployment if recipients need to
+open those links remotely.
+
+Passwords are saved in the private installation database beside the report
+database on the data volume. They are omitted from the browser, application
+logs, and nightly report snapshots. Restrict access to the data volume and
+any backups of it. Treat the private installation database as a credential.
+
+### Configuration precedence and reset
+
+An existing installation with `BLUESKY_ACTOR` set can keep using that
+environment configuration. If a populated report volume predates browser
+setup, keep its original `BLUESKY_ACTOR` for Sonde to open the reports.
+
+After a browser claim, the saved account DID owns that volume. Changing
+`BLUESKY_ACTOR` cannot change the account. A password supplied in the
+environment takes precedence only when `BLUESKY_ACTOR` also identifies this
+account by the saved handle or DID. SMTP environment configuration takes
+precedence as a group if any of `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
+or `NOTIFY_TO` is set. Edit environment-managed connections in the deployment
+and recreate the container to apply them.
+
+To start over or track a different account, stop the existing Sonde and
+deploy with a new empty data volume. For local Compose, use a different
+project name with `docker compose -p sonde-next up --build` and leave
+`BLUESKY_ACTOR` empty. The old volume remains available under its original
+project name.
 
 ### Stop and restart
 
 Press Ctrl+C in the terminal running Sonde, or stop it from another terminal
-in the checkout. Start it again with `make run`. You can also start the existing
-container in the background with `start`. Use `make run` after editing `.env`
-to apply the new settings. The named volume retains the database across stops
-and restarts.
+in the checkout. Start it again with `up` or start the existing container in
+the background with `start`. Use `up` after editing `.env` to apply the new
+settings. The named data volume retains setup and follower data across
+container replacement. An interrupted first import restarts automatically.
 
 ```bash
-docker compose -p sonde-local -f compose.yml -f compose.override.yml stop app
-docker compose -p sonde-local -f compose.yml -f compose.override.yml start app
+docker compose -p sonde-local stop app
+docker compose -p sonde-local start app
 ```
 
 ### Test backup recovery
 
 After the first full sweep succeeds, create a snapshot and note the filename
-printed by `sonde --backup`. Sonde stores its dated snapshots in `./backups`.
+printed by `sonde --backup`. Copy that file out of the container's backup
+volume.
 
 ```bash
-docker compose -p sonde-local -f compose.yml -f compose.override.yml exec app sonde --backup
+docker compose -p sonde-local exec app sonde --backup
+mkdir -p backups
+docker compose -p sonde-local cp app:/backup/sonde-YYYY-MM-DD.db ./backups/
 ```
 
 Substitute the printed filename for `sonde-YYYY-MM-DD.db` and use the same
-handle or DID you set in `.env`. The recovery container reads the snapshot
-from the backup folder and runs with its own database and the scheduler off.
+handle or DID as the original installation. A report-only snapshot omits
+the installation database, so the restore needs the original `BLUESKY_ACTOR`
+or its matching private installation database. This recovery test uses
+`BLUESKY_ACTOR` and runs with its own report database and the scheduler off.
 
 ```bash
 docker run --rm --publish 127.0.0.1:8091:8090 \
@@ -303,8 +347,17 @@ Ctrl+C to remove the temporary container.
 
 The local setup publishes Sonde only on `127.0.0.1:8090`. Before making it
 accessible remotely, require sign-in at an HTTPS reverse proxy for all web UI
-routes, including `/api/status`. Keep the Sonde port private so that visitors
-must go through the proxy. Sonde relies on the proxy for sign-in.
+routes, including `/setup`, `/settings/connections` and `/api/status`. Keep the
+backend port reachable only from the proxy. Sonde relies on the proxy for
+sign-in. Forward the original `Host` and `X-Forwarded-Proto` headers, and set
+`FORWARDED_ALLOW_IPS` in the Sonde deployment to that proxy's address or private
+network so Sonde recognizes the HTTPS request.
+
+For a hosted rollout, open the service's private live log or deployment
+console in your hosting dashboard and copy the latest **Sonde setup code**.
+Complete the claim in the browser after signing in to your HTTPS Sonde URL.
+Restrict access to container logs while setup is available. To refresh an
+expired code, use the hosting dashboard's restart or private terminal.
 
 Leave `SONDE_API_TOKENS` unset or empty and block `/api/v1` at the proxy unless
 a machine client needs it. For a machine client, configure a bearer token and

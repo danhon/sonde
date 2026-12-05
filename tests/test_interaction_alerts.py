@@ -52,13 +52,13 @@ async def _db(db):
 
 @pytest.fixture(autouse=True)
 def _configured(monkeypatch):
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("SMTP_USERNAME", "sonde@example.com")
+    monkeypatch.setenv("NOTIFY_TO", "me@example.com")
     configure(
         monkeypatch,
         enable_interaction_alerts=True,
         interaction_alert_lookback_hours=48,
-        smtp_host="smtp.example.com",
-        smtp_username="sonde@example.com",
-        notify_to="me@example.com",
         verified_alert_to="",
         large_account_followers=10_000,
     )
@@ -388,7 +388,7 @@ async def test_a_disabled_run_stamps_no_watermark(monkeypatch, bsky, outbox):
 
 
 async def test_no_smtp_stamps_no_watermark(monkeypatch, bsky, outbox):
-    configure(monkeypatch, smtp_host="")
+    monkeypatch.delenv("SMTP_HOST")
     bsky.add(verified("did:plc:v"), "like", pacific(9, 50))
 
     await run(bsky, pacific(10))

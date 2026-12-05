@@ -12,13 +12,12 @@ from email.policy import SMTP
 from html import escape
 from urllib.parse import quote
 
-import aiosmtplib
 
 from sonde.bot_accounts import DID, PACIFIC, covers, day_bounds
 from sonde.config import settings
 from sonde.db import bot_analytics as analytics
 from sonde.db import store
-from sonde.notify import email_html as h
+from sonde.notify import email_html as h, smtp
 from sonde.notify.alerts import why_notable
 from sonde.notify.interaction_alerts import post_link
 
@@ -194,15 +193,7 @@ async def run_digest(now: datetime | None = None) -> dict:
         else:
             message = build_message(day, reports)
             if await _claim(day):
-                await aiosmtplib.send(
-                    message,
-                    hostname=settings.smtp_host,
-                    port=settings.smtp_port,
-                    username=settings.smtp_username,
-                    password=settings.smtp_password,
-                    use_tls=settings.smtp_port == 465,
-                    start_tls=settings.smtp_port != 465,
-                )
+                await smtp.send(message)
                 sent = True
             else:
                 skipped = "delivery already claimed"

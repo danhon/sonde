@@ -90,9 +90,11 @@ class BlueskyClient:
         per_second: float | None = None,
         max_retries: int | None = None,
         read_auth: Authenticator | None = None,
+        public_only: bool = False,
     ) -> None:
         self.base_url = (base_url or settings.api_base).rstrip("/")
         self._read_auth = read_auth
+        self._public_only = public_only
         # An explicit rate gets a private limiter (tests want to run flat out);
         # everything else shares the process-wide one, so concurrent jobs add up
         # to the configured rate rather than multiplying it.
@@ -135,7 +137,7 @@ class BlueskyClient:
         twice — a duplicate follow record is not something a user asked for. A
         failed write is reported and left for a human to repeat.
         """
-        if self._read_auth is not None:
+        if self._read_auth is not None or self._public_only:
             raise PermissionError("This Bluesky client is configured for read access only")
         token = await authenticator.token()
         if not token:
@@ -167,7 +169,7 @@ class BlueskyClient:
             headers["Authorization"] = f"Bearer {token}"
             headers["atproto-proxy"] = "did:web:api.bsky.app#bsky_appview"
             base_url = self._read_auth.pds
-        elif authed:
+        elif authed and not self._public_only:
             token = await authenticator.token()
             if token:
                 headers["Authorization"] = f"Bearer {token}"

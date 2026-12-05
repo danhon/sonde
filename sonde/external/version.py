@@ -17,6 +17,7 @@ question nobody asked. A short cache covers double-clicks and reloads.
 from __future__ import annotations
 
 import logging
+import os
 import time
 
 import httpx
@@ -78,7 +79,7 @@ async def build_status() -> dict:
     try:
         async with httpx.AsyncClient(timeout=8) as client:
             response = await client.get(url, headers={
-                "Authorization": f"Bearer {settings.github_token}",
+                "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
                 "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
             })

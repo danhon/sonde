@@ -45,7 +45,7 @@ from sonde.api.auth import authenticator
 from sonde.api.client import BlueskyClient
 from sonde.config import settings
 from sonde.db import store
-from sonde.notify import email_html
+from sonde.notify import email_html, smtp
 from sonde.notify.alerts import why_notable
 from sonde.notify.avatars import avatars
 from sonde.sync.notifications import check_notifications, fetch_previews
@@ -186,17 +186,7 @@ def build_message(rows: list[dict], previews: dict[str, str | None],
 
 async def send(message: EmailMessage) -> bool:
     """Returns True if an email actually went out."""
-    import aiosmtplib
-
-    await aiosmtplib.send(
-        message,
-        hostname=settings.smtp_host,
-        port=settings.smtp_port,
-        username=settings.smtp_username,
-        password=settings.smtp_password,
-        use_tls=settings.smtp_port == 465,
-        start_tls=settings.smtp_port != 465,
-    )
+    await smtp.send(message)
     return True
 
 

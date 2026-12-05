@@ -123,5 +123,11 @@ class JobRegistry:
         job = self._running.get(kind)
         return job is not None and not job.task.done()
 
+    async def cancel(self, kind: str) -> None:
+        job = self._running.get(kind)
+        if job is not None and not job.task.done():
+            job.task.cancel()
+            await asyncio.gather(job.task, return_exceptions=True)
+
 
 registry = JobRegistry()
