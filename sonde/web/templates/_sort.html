@@ -15,22 +15,49 @@
   ?{{ parts | join('&') }}
 {%- endmacro -%}
 
-{%- macro th(base, key, label, align='left') -%}
-  {%- set active = (base.get('order') == key) -%}
-  {%- set flip = 'asc' if (active and base.get('direction', 'desc') == 'desc') else 'desc' -%}
-  <th class="py-2 pr-4 {{ 'text-right' if align == 'right' else 'text-left' }} font-mono text-[10px] uppercase tracking-widest
+{%- macro th(base, key, label, align='left', first_direction='desc', column_class='', order_key='order', direction_key='direction') -%}
+  {%- set active = (base.get(order_key) == key) -%}
+  {%- set flip = ('asc' if base.get(direction_key, 'desc') == 'desc' else 'desc') if active else first_direction -%}
+  <th scope="col" {% if active %}aria-sort="{{ 'ascending' if base.get(direction_key) == 'asc' else 'descending' }}"{% endif %}
+      class="{{ column_class }} py-2 pr-4 {{ 'text-right' if align == 'right' else 'text-left' }} font-mono text-[10px] uppercase tracking-widest
              {% if active %}text-red-800{% else %}text-slate-500{% endif %}">
     {#- py-2 gives the link a touch-sized target. At text-[10px] the bare text
         box is about 12px tall, which is not tappable on a phone. -#}
-    <a href="{{ qs(base, {'order': key, 'direction': flip, 'page': 1}) }}"
-       class="inline-flex min-h-[36px] items-center gap-1 py-2 hover:text-red-800"
-       {% if active %}aria-sort="{{ 'ascending' if base.get('direction') == 'asc' else 'descending' }}"{% endif %}>
+    <a href="{{ qs(base, {order_key: key, direction_key: flip, 'page': 1}) }}"
+       class="inline-flex min-h-11 items-center gap-1 py-2 hover:text-red-800">
       {{ label }}
       <span aria-hidden="true" class="{% if not active %}opacity-0{% endif %}">
-        {{ '↑' if base.get('direction') == 'asc' else '↓' }}
+        {{ '↑' if base.get(direction_key) == 'asc' else '↓' }}
       </span>
     </a>
   </th>
+{%- endmacro -%}
+
+{%- macro sort_links(base, options) -%}
+<nav aria-label="Sort list" class="flex flex-wrap items-center gap-x-3 text-sm">
+  <span>Sort by</span>
+  {% for key, label, first_direction in options %}
+  {% set active = key == base.order %}
+  {% set next_direction = ('asc' if base.direction == 'desc' else 'desc') if active else first_direction %}
+  <a href="{{ qs(base, {'order': key, 'direction': next_direction, 'page': 1}) }}"
+     class="inline-flex min-h-11 items-center gap-1 text-red-800 underline"
+     {% if active %}aria-current="true" aria-label="{{ label }}, {{ 'ascending' if base.direction == 'asc' else 'descending' }}. Reverse sort"{% endif %}>
+    {{ label }}{% if active %} <span aria-hidden="true">{{ '↑' if base.direction == 'asc' else '↓' }}</span>{% endif %}
+  </a>
+  {% endfor %}
+</nav>
+{%- endmacro -%}
+
+{%- macro pagination(base, page, pages, label='Pages') -%}
+{% if pages > 1 %}
+<nav aria-label="{{ label }}" class="mt-4 flex flex-wrap items-center gap-4 text-sm">
+  {% if page > 1 %}<a class="inline-flex min-h-11 items-center text-red-800 underline" rel="prev"
+                       href="{{ qs(base, {'page': page - 1}) }}">Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a class="inline-flex min-h-11 items-center text-red-800 underline" rel="next"
+                           href="{{ qs(base, {'page': page + 1}) }}">Next</a>{% endif %}
+</nav>
+{% endif %}
 {%- endmacro -%}
 
 {#- A follower cell: avatar, handle, and the badges that matter at a glance.

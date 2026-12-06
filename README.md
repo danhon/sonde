@@ -22,6 +22,7 @@ elsewhere:
 | [BUGS.md](BUGS.md) | What is currently wrong |
 | [SCORING.md](SCORING.md) | How the influence score is calculated |
 | [API.md](API.md) | The HTTP/JSON API other programs read sonde through |
+| [Style guide](docs/style-guide.md) · [Pattern library](docs/pattern-library.md) | Interface standards and reusable templates |
 
 ---
 ## What it does

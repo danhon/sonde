@@ -962,7 +962,160 @@ async def test_accepting_without_a_subset_still_takes_everything(db):
 
     slug = await store.decide_candidate(cid, True)
 
-    assert len(await store.group_members(slug)) == 2
+    await store.classify_groups()
+    members = await store.group_members(slug)
+    assert {m["did"] for m in members if m["confirmed"] == 1} == {"did:plc:a", "did:plc:b"}
+    assert all(m["tier"] == "cluster" and m["evidence"] for m in members)
+
+
+async def test_accepting_a_same_name_candidate_requires_choosing_a_distinct_name(db, client):
+    from tests.test_groups import add
+
+    first, second = "did:plc:a", "did:plc:b"
+    await add(first, is_verified=True)
+    await add(second, is_verified=True)
+    initial = await seed_cluster([first], "Design Circle")
+    collision = await seed_cluster([second], "Design-Circle")
+    assert await store.decide_candidate(initial, True) == "design-circle"
+
+    result = client.post(f"/circles/discover/{collision}?accept=true")
+
+    assert result.status_code == 409
+    assert "already uses that name" in result.text
+    assert {m["did"] for m in await store.group_members("design-circle")} == {first}
+    assert [candidate["id"] for candidate in await store.group_candidates()] == [collision]
+
+    result = client.post(f"/circles/discover/{collision}?accept=true", data={"name": "Another Design Circle"},
+                         follow_redirects=False)
+    assert result.headers["location"] == "/circles?slug=another-design-circle"
+    assert {m["did"] for m in await store.group_members("another-design-circle")} == {second}
+    assert await store.decide_candidate(collision, True) == "another-design-circle"
+    history = client.get(f"/circles/discover/{collision}")
+    assert "shows proposal evidence" in history.text
+    assert 'href="/circles?slug=another-design-circle"' in history.text
+
+
+async def test_legacy_acceptance_history_follows_an_explicit_merge(db, client):
+    from tests.test_groups import add
+
+    did = "did:plc:a"
+    await add(did, is_verified=True)
+    candidate = await seed_cluster([did], "Earlier Circle")
+    assert await store.decide_candidate(candidate, True) == "earlier-circle"
+    conn = await store.connect()
+    await conn.execute("UPDATE group_candidates SET accepted_group_id = NULL WHERE id = ?", (candidate,))
+    await conn.commit()
+    await store.create_group("Next Circle")
+    await store.create_group("Current Circle")
+    await store.merge_groups("earlier-circle", "next-circle")
+    await store.merge_groups("next-circle", "current-circle")
+
+    history = client.get(f"/circles/discover/{candidate}")
+
+    assert 'href="/circles?slug=current-circle"' in history.text
+    assert await store.decide_candidate(candidate, True) == "current-circle"
+
+
+async def test_old_membership_schema_adds_timestamps_before_restoring_acceptance(db):
+    from tests.test_groups import add
+
+    did = "did:plc:a"
+    await add(did, is_verified=True)
+    candidate = await seed_cluster([did], "Old Circle")
+    slug = await store.decide_candidate(candidate, True)
+    conn = await store.connect()
+    await conn.execute("UPDATE group_members SET confirmed = NULL WHERE did = ?", (did,))
+    await conn.execute("ALTER TABLE group_members DROP COLUMN decided_at")
+    await conn.commit()
+    await store.close()
+
+    await store.connect()
+
+    member, = await store.group_members(slug)
+    assert member["confirmed"] == 1
+    assert "decided_at" in await columns("group_members")
+
+
+async def test_a_rule_candidate_requires_a_preview_and_rejects_a_changed_snapshot(db, client):
+    from tests.test_groups import add
+
+    await add("did:plc:a", is_verified=True, description="Public sector wonk")
+    candidate = await seed_phrase("public sector", "Public sector")
+    path = f"/circles/discover/{candidate}?accept=true"
+    assert client.post(path).status_code == 409
+    assert client.post(path, data={"subset": "1", "did": "did:plc:a"}).status_code == 409
+    preview = await store.candidate_members(candidate)
+    await add("did:plc:b", is_verified=True, description="Public sector consultant")
+    await store.commit()
+
+    response = client.post(path, data={"subset": "1", "did": "did:plc:a", "snapshot": preview["snapshot"]})
+
+    assert response.status_code == 409
+    assert "changed since you opened" in response.text
+    assert not await store.group_members("public-sector")
+
+
+async def test_discovery_refresh_expires_unmatched_candidates_without_changing_decisions(db, client):
+    await seed_phrase("obsolete phrase", "Obsolete Phrase")
+    rejected = await seed_phrase("another phrase", "Rejected Phrase")
+    await store.decide_candidate(rejected, False)
+    await seed_cluster([], "Obsolete Cluster")
+
+    response = client.post("/circles/discover/refresh")
+
+    assert response.status_code == 200
+    assert "Circle discovery refreshed" in response.text
+    assert not await store.group_candidates()
+    older = client.get("/circles/discover?status=older")
+    assert "Obsolete Phrase" in older.text and "Obsolete Cluster" in older.text
+    assert "Rejected Phrase" in client.get("/circles/discover?status=rejected").text
+
+
+async def test_discovery_sort_and_pagination_cover_the_whole_queue(db, client):
+    for i in range(31):
+        await seed_phrase(f"phrase {i}", f"Candidate {i:02d}")
+
+    first = client.get("/circles/discover?order=label&direction=asc")
+    last = client.get("/circles/discover?order=label&direction=asc&page=2")
+
+    assert 'aria-sort="ascending"' in first.text
+    assert "Candidate 00" in first.text and "Candidate 30" not in first.text
+    assert "Candidate 00" not in last.text and "Candidate 30" in last.text
+
+
+async def test_cluster_preview_places_saved_witness_evidence_in_the_selection_row(db, client):
+    from tests.test_groups import add
+
+    for did in ("did:plc:a", "did:plc:b", "did:plc:source"):
+        await add(did, is_verified=True)
+    conn = await store.connect()
+    await conn.executemany("INSERT INTO affinity_edges (source_did, did) VALUES (?,?)",
+                           [("did:plc:source", "did:plc:a"), ("did:plc:source", "did:plc:b")])
+    await conn.commit()
+    candidate = await seed_cluster(["did:plc:a", "did:plc:b"], "Cohort")
+
+    page = client.get(f"/circles/discover/{candidate}")
+
+    first_row = page.text.split('data-candidate-member', 2)[1]
+    assert 'name="did"' in first_row and 'source.bsky.social' in first_row
+
+
+async def test_the_roster_can_confirm_a_suggestion_and_reject_a_stale_review(db, client):
+    from tests.test_groups import add
+
+    did = "did:plc:j"
+    await add(did, is_verified=True, wikidata_occupations='["journalist"]')
+    await store.classify_groups()
+    path = "/circles/journalists/did:plc:j/review"
+    pending = client.get("/circles?slug=journalists&state=unreviewed")
+    assert f'action="{path}"' in pending.text
+    row, = await store.group_members("journalists")
+    headers = {"referer": "http://testserver/circles?slug=journalists&state=unreviewed"}
+    confirmed = client.post(path, data={"observed_at": row["created_at"], "decision": "keep"}, headers=headers)
+    assert "No unreviewed memberships" in confirmed.text
+    stale = client.post(path, data={"observed_at": row["created_at"], "decision": "dismiss"}, headers=headers)
+    assert "changed since you opened" in stale.text
+    assert (await store.group_members("journalists"))[0]["confirmed"] == 1
 
 
 # ------------------------------------------------- the preview page

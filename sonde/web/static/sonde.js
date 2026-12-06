@@ -335,10 +335,15 @@
     const boxes = Array.from(form.elements).filter((el) => el.name === "did");
     const count = form.querySelector("[data-selection-count]");
     // Also outside the form, for the same reason.
-    const all = document.querySelector("[data-select-all]");
+    const all = Array.from(form.elements).find((el) => el.hasAttribute("data-select-all"));
 
     function recount() {
-      if (count) count.textContent = boxes.filter((b) => b.checked).length;
+      const selected = boxes.filter((b) => b.checked).length;
+      if (count) count.textContent = selected;
+      if (all) {
+        all.checked = boxes.length > 0 && selected === boxes.length;
+        all.indeterminate = selected > 0 && selected < boxes.length;
+      }
     }
 
     boxes.forEach((box) => box.addEventListener("change", recount));

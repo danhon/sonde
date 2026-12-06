@@ -1,8 +1,19 @@
 {% extends "base.html" %}
 {% from "_charts.html" import frame, column_chart, scatter_chart, small_multiples, bar_list with context %}
-{% from "_sort.html" import qs, th, who, bio with context %}
+{% from "_sort.html" import pagination, qs, sort_links, th, who, bio with context %}
 {% from "_tags.html" import batch_bar, tag_options, row_tags with context %}
-{% set base = {'slug': slug, 'order': order, 'direction': direction} %}
+{% set base = {'slug': slug, 'order': order, 'direction': direction, 'state': state,
+               'overlap_order': overlap_order, 'overlap_direction': overlap_direction} %}
+{% macro member_review(member) %}
+{% if member.confirmed is none %}
+<span class="text-slate-600">Unreviewed</span>
+<form method="post" action="/circles/{{ slug }}/{{ member.did }}/review" class="flex flex-wrap gap-x-3">
+  <input type="hidden" name="observed_at" value="{{ member.created_at }}">
+  <button name="decision" value="keep" class="min-h-11 text-red-800 underline">Confirm</button>
+  <button name="decision" value="dismiss" class="min-h-11 text-slate-700 underline">Dismiss</button>
+</form>
+{% else %}Confirmed{% endif %}
+{% endmacro %}
 {% block title %}Circles — sonde{% endblock %}
 {% block content %}
 {% if composition and composition.circles %}
@@ -54,6 +65,8 @@
     Pick a circle to merge into.
   {% elif notice == 'target-archived' %}
     That circle is archived. Choose an active circle to merge into.
+  {% elif notice == 'membership-changed' %}
+    This membership changed since you opened the Circle. Review its current state.
   {% else %}
     That name has no usable slug — try one with letters or numbers in it.
   {% endif %}
@@ -143,8 +156,20 @@
     bar's form via form="batch", which HTML5 allows for a control outside the
     form's subtree. -#}
 {% if slug and members %}
-  <div id="members" class="mt-8 overflow-x-auto">
+  <div id="members" class="mt-8">
+    <nav aria-label="Membership status" class="flex flex-wrap gap-3 text-sm">
+      {% for key, label in [('all', 'All members'), ('unreviewed', 'Unreviewed'), ('confirmed', 'Confirmed')] %}
+      <a href="{{ qs(base, {'state': key, 'page': 1}) }}#members" class="inline-flex min-h-11 items-center text-red-800 underline"
+         {% if key == state %}aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </nav>
+    <div class="sm:hidden">
+      {{ sort_links(base, [('handle', 'Handle', 'asc'), ('name', 'Name', 'asc'), ('followers', 'Followers', 'desc'), ('influence', 'Score', 'desc'), ('circles', 'Circles', 'desc'), ('evidence', 'Why', 'asc'), ('state', 'Membership', 'desc')]) }}
+    </div>
+  </div>
+  <div class="overflow-x-auto">
     <table class="w-full text-sm">
+      <caption class="sr-only">Circle members</caption>
       <thead>
         <tr class="border-b border-slate-300 text-left">
           <th class="w-8 py-2 pr-2">
@@ -152,13 +177,12 @@
                    aria-label="select all on this page">
           </th>
           {{ th(base, 'handle', 'Handle') }}
-          {{ th(base, 'name', 'Name') }}
-          {{ th(base, 'followers', 'Followers', 'right') }}
-          {{ th(base, 'influence', 'Score', 'right') }}
-          <th class="hidden py-2 pr-4 font-mono text-[10px] uppercase tracking-widest text-slate-500 lg:table-cell">
-            Circles
-          </th>
-          {{ th(base, 'tier', 'Why') }}
+          {{ th(base, 'name', 'Name', first_direction='asc', column_class='hidden sm:table-cell') }}
+          {{ th(base, 'followers', 'Followers', 'right', column_class='hidden sm:table-cell') }}
+          {{ th(base, 'influence', 'Score', 'right', column_class='hidden sm:table-cell') }}
+          {{ th(base, 'circles', 'Circles', column_class='hidden lg:table-cell') }}
+          {{ th(base, 'evidence', 'Why', first_direction='asc', column_class='hidden sm:table-cell') }}
+          {{ th(base, 'state', 'Membership', column_class='hidden sm:table-cell') }}
         </tr>
       </thead>
       <tbody>
@@ -168,19 +192,27 @@
             <input type="checkbox" name="did" value="{{ m.did }}" form="batch"
                    aria-label="select {{ m.handle }}">
           </td>
-          <td class="py-2 pr-4">{{ who(m) }}{{ bio(m) }}</td>
-          <td class="py-2 pr-4">{{ m.display_name or "" }}</td>
-          <td class="py-2 pr-4 text-right font-mono tabular-nums text-slate-600">
+          <td class="min-w-0 py-2 pr-4 [overflow-wrap:anywhere]">
+            {{ who(m) }}{{ bio(m) }}
+            <div class="mt-2 text-sm sm:hidden">
+              {% if m.display_name %}<span class="font-semibold">{{ m.display_name }}</span>{% endif %}
+              <p class="text-xs text-slate-600">{{ m.evidence }} · {{ m.tier|capitalize }}</p>
+              {{ member_review(m) }}
+            </div>
+          </td>
+          <td class="hidden py-2 pr-4 sm:table-cell">{{ m.display_name or "" }}</td>
+          <td class="hidden py-2 pr-4 text-right font-mono tabular-nums text-slate-600 sm:table-cell">
             {% if m.followers_count is not none %}{{ "{:,}".format(m.followers_count) }}{% else %}—{% endif %}
           </td>
-          <td class="py-2 pr-4 text-right font-mono font-semibold tabular-nums">
+          <td class="hidden py-2 pr-4 text-right font-mono font-semibold tabular-nums sm:table-cell">
             {% if m.influence_score is not none %}{{ m.influence_score }}{% else %}—{% endif %}
           </td>
           <td class="hidden py-2 pr-4 align-top lg:table-cell">{{ row_tags(m, all_tags) }}</td>
-          <td class="py-2 pr-4 text-xs text-slate-500">
+          <td class="hidden py-2 pr-4 text-xs text-slate-500 sm:table-cell">
             {{ m.evidence }}
             <span class="font-mono text-[10px] uppercase tracking-wider text-slate-400">{{ m.tier }}</span>
           </td>
+          <td class="hidden py-2 pr-4 text-sm sm:table-cell">{{ member_review(m) }}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -188,19 +220,23 @@
   </div>
 {{ batch_bar(all_tags, "/circles/apply") }}
 {{ tag_options(all_tags) }}
+{{ pagination(base, page, pages, 'Circle member pages') }}
 {% elif slug %}
-<p class="mt-8 text-sm text-slate-500">Nobody in this circle yet.</p>
+<p id="members" class="mt-8 text-sm text-slate-500">
+  {% if state != 'all' %}No {{ state }} memberships. <a href="{{ qs(base, {'state': 'all', 'page': 1}) }}#members" class="text-red-800 underline">All members</a>
+  {% else %}Nobody in this circle yet.{% endif %}
+</p>
 {% else %}
 <p class="mt-8 text-sm text-slate-500">Pick a circle above.</p>
 {% endif %}
 
 {% if overlaps %}
-<section class="mt-12 border-t border-slate-200 pt-4">
+<section id="circle-overlap" class="mt-12 border-t border-slate-200 pt-4">
   <h2 class="font-mono text-[10px] uppercase tracking-widest text-slate-500">
     Circles that share members
   </h2>
   <p class="mt-1 max-w-2xl text-xs text-slate-500">
-    Most contained pair first. <strong>High overlap is usually correct</strong> —
+    By default, the most contained pair appears first. <strong>High overlap is usually correct</strong> —
     a novelist is a writer, and membership overlaps on purpose — so this is a
     list to read rather than a list to action. What it is good for is spotting
     the pair that is genuinely one circle under two names, which shows up as
@@ -211,11 +247,11 @@
     <table class="w-full max-w-3xl text-sm">
       <thead>
         <tr class="border-b border-slate-300 text-left font-mono text-[10px] uppercase tracking-widest text-slate-500">
-          <th class="py-2 pr-4 text-right">Contained</th>
-          <th class="py-2 pr-4">Smaller</th>
-          <th class="py-2 pr-4">Larger</th>
-          <th class="py-2 pr-4 text-right">Shared</th>
-          <th class="py-2 pr-4"></th>
+          {{ th(base, 'containment', 'Contained', 'right', order_key='overlap_order', direction_key='overlap_direction') }}
+          {{ th(base, 'smaller', 'Smaller', first_direction='asc', order_key='overlap_order', direction_key='overlap_direction') }}
+          {{ th(base, 'larger', 'Larger', first_direction='asc', order_key='overlap_order', direction_key='overlap_direction') }}
+          {{ th(base, 'shared', 'Shared', 'right', order_key='overlap_order', direction_key='overlap_direction') }}
+          <th scope="col"><span class="sr-only">Actions</span></th>
         </tr>
       </thead>
       <tbody>

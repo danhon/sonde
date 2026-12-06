@@ -261,10 +261,10 @@ def name_cluster(members: list[str], evidence: dict[str, dict[str, list[str]]],
     first: a resolved employer beats a Wikidata occupation beats a bio word.
     """
     tiers = [
-        ("affiliation", "share an employer"),
-        ("occupation", "share a Wikidata occupation"),
-        ("link", "share a kind of link"),
-        ("text", "share vocabulary no one else uses"),
+        ("affiliation", "a shared employer"),
+        ("occupation", "a shared Wikidata occupation"),
+        ("link", "a shared kind of link"),
+        ("text", "distinctive profile vocabulary"),
     ]
     for tier, why in tiers:
         values = evidence.get(tier) or {}
@@ -279,14 +279,13 @@ def name_cluster(members: list[str], evidence: dict[str, dict[str, list[str]]],
             "tier": tier,
             "label": " · ".join(t.title() for t in terms),
             "term": top,
-            "why": f"{len(members)} people who follow the same accounts and "
+            "why": f"{len(members)} people followed by some of the same accounts you follow, with "
                    f"{why} — {count} of them list {top!r}",
         }
     return {
         "tier": "unnamed",
         "label": "",
         "term": "",
-        "why": f"{len(members)} people who follow strikingly similar accounts, "
-               f"with nothing in common in their bios — worth a look precisely "
-               f"because no rule would find them",
+        "why": f"{len(members)} people followed by some of the same accounts you follow. "
+               "Sonde did not find a strong label for this cluster.",
     }

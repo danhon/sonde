@@ -1,93 +1,83 @@
 {% extends "base.html" %}
+{% from "_sort.html" import pagination, qs, sort_links, th with context %}
+{% set base = {'status': status, 'order': order, 'direction': direction} %}
 {% block title %}Discover circles — sonde{% endblock %}
 {% block content %}
+<header class="flex flex-wrap items-baseline gap-4 border-b border-slate-300 pb-3">
+  <h1 class="text-xl font-semibold">Discover circles</h1>
+  <a href="/circles" class="text-sm text-red-800 underline">Circles</a>
+  <a href="/prototypes/crossovers" class="text-sm text-red-800 underline">Circle crossovers</a>
+  <a href="/follow-suggestions" class="text-sm text-red-800 underline">Follow suggestions</a>
+</header>
 
-<div class="flex flex-wrap items-baseline gap-4 border-b border-slate-300 pb-3">
-  <h1 class="font-mono text-xs font-semibold uppercase tracking-widest text-red-800">Discover circles</h1>
-  <a href="/prototypes/crossovers" class="ml-auto font-mono text-xs text-red-800 hover:underline">Circle crossovers →</a>
-  <a href="/follow-suggestions" class="font-mono text-xs text-red-800 hover:underline">Follow suggestions →</a>
-  <a href="/circles" class="font-mono text-xs text-slate-500 hover:text-red-800">← circles</a>
+<div class="mt-4 flex flex-wrap items-center justify-between gap-3">
+  <nav aria-label="Candidate status" class="flex flex-wrap gap-2">
+    {% for key, state in statuses.items() %}
+    <a href="{{ qs(base, {'status': key, 'page': 1}) }}"
+       class="inline-flex min-h-11 items-center border px-3 text-sm {% if status == key %}border-red-800 bg-red-50 text-red-800{% else %}border-slate-300{% endif %}"
+       {% if status == key %}aria-current="page"{% endif %}>{{ state[0] }}</a>
+    {% endfor %}
+  </nav>
+  <form method="post" action="/circles/discover/refresh">
+    <button class="min-h-11 bg-slate-900 px-3 text-sm font-semibold text-white">Refresh discovery</button>
+  </form>
 </div>
+{% if notice == 'refreshed' %}
+<p role="status" class="mt-3 text-sm text-slate-700">Circle discovery refreshed.</p>
+{% elif notice == 'refresh-failed' %}
+<p role="alert" class="mt-3 text-sm text-red-800">Discovery could not finish. Try refreshing again.</p>
+{% endif %}
+{% if status == 'older' %}
+<p class="mt-3 text-sm text-slate-600">The latest discovery runs did not find these candidates. They can return to Pending if rediscovered.</p>
+{% endif %}
 
-<p class="mt-4 max-w-2xl text-sm text-slate-600">
-  The seeded circles were written by hand, so the interesting ones are whatever
-  nobody thought of. These are proposals drawn from data already collected, at
-  no API cost. <strong>Nothing becomes a circle until you accept it</strong>: a
-  circle nobody wanted makes every other count untrustworthy.
-</p>
-
-<p class="mt-3 max-w-2xl text-sm text-slate-600">
-  <strong class="font-mono text-xs uppercase tracking-widest text-red-800">cluster</strong>
-  rows are different in kind from the rest. They come from the shape of the
-  follow graph rather than from anything written in a bio, so they can find
-  communities no rule describes — and the label, where there is one, is worked
-  out afterwards. A cluster reported as overlapping a circle you already have is
-  not a duplicate to discard: it is the method agreeing with you.
-</p>
-
-{% if not candidates %}
-<p class="mt-10 border border-dashed border-slate-400 px-6 py-12 text-center text-sm text-slate-600">
-  Nothing new to propose. Run <strong>Find new circles</strong> from settings after
-  the next enrichment pass.
-</p>
-{% else %}
-<div class="mt-6 overflow-x-auto">
+{% if candidates %}
+<div class="sm:hidden">
+  {{ sort_links(base, [('label', 'Name', 'asc'), ('people', 'People', 'desc'), ('kind', 'Source', 'asc'), ('updated', 'Date', 'desc')]) }}
+</div>
+<div class="mt-3 overflow-x-auto">
   <table class="w-full text-sm">
-    <thead>
-      <tr class="border-b border-slate-300 text-left font-mono text-[10px] uppercase tracking-widest text-slate-500">
-        <th class="py-2 pr-4 text-right">People</th>
-        <th class="py-2 pr-4">Proposed circle</th>
-        <th class="py-2 pr-4">From</th>
-        <th class="py-2 pr-4">Why</th>
-        <th class="py-2 pr-4"></th>
+    <caption class="sr-only">{{ statuses[status][0] }} Circle candidates</caption>
+    <thead class="border-b border-slate-300">
+      <tr>
+        {{ th(base, 'label', 'Candidate', first_direction='asc') }}
+        {{ th(base, 'people', 'People', 'right') }}
+        {{ th(base, 'kind', 'Source', first_direction='asc', column_class='hidden sm:table-cell') }}
+        {{ th(base, 'updated', 'Date', column_class='hidden sm:table-cell') }}
       </tr>
     </thead>
     <tbody>
       {% for c in candidates %}
-      <tr class="border-b border-slate-100 hover:bg-slate-50">
-        <td class="py-2 pr-4 text-right font-mono font-semibold tabular-nums">{{ c.member_count }}</td>
-        <td class="py-2 pr-4 font-medium">{{ c.label }}</td>
-        <td class="py-2 pr-4 font-mono text-[10px] uppercase tracking-wider
-                   {% if c.kind == 'cluster' %}text-red-800{% else %}text-slate-500{% endif %}">
-          {{ c.kind }}{% if c.tier and c.tier != 'unnamed' %}<span class="text-slate-400"> · {{ c.tier }}</span>{% endif %}
-        </td>
-        <td class="py-2 pr-4 text-xs text-slate-500">{{ c.why }}</td>
-        <td class="py-2 pr-4">
-          <div class="flex justify-end gap-3">
-            <a href="/circles/discover/{{ c.id }}"
-               class="font-mono text-xs text-red-800 hover:underline"
-               title="see who is in it, and pick who to keep">preview</a>
+      {% set date = c.decided_at or c.last_seen_at or c.first_seen_at %}
+      <tr class="border-b border-slate-200 align-top">
+        <td class="min-w-0 break-words py-2 pr-2">
+          <a href="/circles/discover/{{ c.id }}" class="inline-flex min-h-11 items-center font-semibold text-red-800 underline">{{ c.label }}</a>
+          <p class="text-xs text-slate-600 sm:hidden">{{ c.kind|capitalize }} · {{ date[:10] }}</p>
+          {% if status == 'pending' %}
+          <div class="flex flex-wrap gap-x-3">
+            {% if c.kind == 'cluster' %}
             <form method="post" action="/circles/discover/{{ c.id }}?accept=true">
-              <button type="submit" class="font-mono text-xs text-emerald-700 hover:underline">accept all</button>
+              <input type="hidden" name="revision" value="{{ c.last_seen_at or c.first_seen_at }}">
+              <button class="min-h-11 text-sm text-red-800 underline">Accept all</button>
             </form>
+            {% endif %}
             <form method="post" action="/circles/discover/{{ c.id }}?accept=false">
-              <button type="submit" class="font-mono text-xs text-slate-400 hover:text-red-800">reject</button>
+              <input type="hidden" name="revision" value="{{ c.last_seen_at or c.first_seen_at }}">
+              <button class="min-h-11 text-sm text-slate-700 underline">Reject</button>
             </form>
           </div>
+          {% endif %}
         </td>
+        <td class="py-4 pr-4 text-right tabular-nums">{{ c.member_count }}</td>
+        <td class="hidden py-4 pr-4 sm:table-cell">{{ c.kind|capitalize }}</td>
+        <td class="hidden py-4 pr-4 tabular-nums sm:table-cell"><time datetime="{{ date }}">{{ date[:10] }}</time></td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
+{{ pagination(base, page, pages, 'Discovery pages') }}
+{% else %}
+<p class="mt-6 text-sm text-slate-600">No {{ statuses[status][0]|lower }} candidates.</p>
 {% endif %}
-
-{% for label, rows in [('Accepted', accepted), ('Rejected', rejected)] %}
-  {% if rows %}
-  <section class="mt-8">
-    <h2 class="border-b border-slate-300 pb-2 font-mono text-[10px] font-semibold uppercase tracking-widest text-slate-500">
-      {{ label }} ({{ rows|length }})
-    </h2>
-    <p class="mt-2 text-xs text-slate-500">
-      {{ rows | map(attribute='label') | join(' · ') }}
-    </p>
-    {% if label == 'Rejected' %}
-    <p class="mt-1 text-xs text-slate-400">
-      Rejected proposals stay rejected — discovery will not raise them again.
-    </p>
-    {% endif %}
-  </section>
-  {% endif %}
-{% endfor %}
-
 {% endblock %}

@@ -1,130 +1,108 @@
 {% extends "base.html" %}
-{% from "_sort.html" import th, who, bio with context %}
-{% set base = {'order': order, 'direction': direction} %}
+{% from "_sort.html" import who, bio, sort_links with context %}
+{% set reviewable = candidate.decided is none and not candidate.retired_at %}
+{% set selection = members if selected is not defined or selected is none else members | selectattr('did', 'in', selected) | list %}
+{% set revision = candidate.last_seen_at or candidate.first_seen_at %}
 {% block title %}{{ candidate.label }} — preview — sonde{% endblock %}
 {% block content %}
+<header class="border-b border-slate-300 pb-3">
+  <a href="/circles/discover{{ '?status=older' if candidate.retired_at and candidate.decided is none }}" class="text-sm text-red-800 underline">All candidates</a>
+  <h1 class="mt-2 break-words text-xl font-semibold">{{ candidate.label }}</h1>
+  <p class="mt-1 text-sm text-slate-600">
+    {{ candidate.kind|capitalize }} · {{ members|length }} shown · Last found <time datetime="{{ revision }}">{{ revision[:10] }}</time>
+    {% if candidate.decided is not none %} · {{ 'Accepted' if candidate.decided else 'Rejected' }}
+    {% elif candidate.retired_at %} · Older candidate{% endif %}
+  </p>
+  {% if candidate.why %}<p class="mt-2 max-w-2xl text-sm text-slate-700">{{ candidate.why }}</p>{% endif %}
+  {% if candidate.decided == 1 %}
+  <p class="mt-2 text-sm text-slate-600">
+    This list shows proposal evidence.
+    {% if candidate.accepted_slug %}<a class="text-red-800 underline" href="/circles?slug={{ candidate.accepted_slug }}">Open Circle</a> to see the current roster.
+    {% else %}The active Circle roster could not be found.{% endif %}
+  </p>
+  {% endif %}
+</header>
 
-<div class="flex flex-wrap items-baseline gap-4 border-b border-slate-300 pb-3">
-  <h1 class="font-mono text-xs font-semibold uppercase tracking-widest text-red-800">
-    {{ candidate.label }}
-  </h1>
-  <span class="font-mono text-[10px] uppercase tracking-wider
-               {% if candidate.kind == 'cluster' %}text-red-800{% else %}text-slate-500{% endif %}">
-    {{ candidate.kind }}
-  </span>
-  <a href="/circles/discover" class="ml-auto font-mono text-xs text-slate-500 hover:text-red-800">← candidates</a>
-</div>
-
-{% if notice == 'nobody' %}
-<p class="mt-4 border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900">
-  Nothing was ticked, so no circle was created. Accepting with an empty selection
-  would make an empty circle; reject the candidate if that is what you meant.
+{% if notice %}
+<p role="alert" class="mt-4 border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+  {% if notice == 'name-in-use' %}A Circle already uses that name. Choose a different name to create a separate Circle.
+  {% elif notice == 'invalid-name' %}Enter a Circle name containing a letter or number.
+  {% elif notice == 'members-changed' %}The candidate changed since you opened it. Review the current members before accepting.
+  {% elif notice == 'already-decided' %}This candidate already has a decision.
+  {% elif notice == 'older' %}The latest discovery run did not find this candidate.
+  {% elif notice == 'preview-required' %}Review the people currently shown before accepting this candidate.
+  {% elif notice == 'nobody' %}Select at least one person to create a Circle.
+  {% endif %}
+</p>
+{% endif %}
+{% if candidate.departed or candidate.unresolved %}
+<p class="mt-3 text-sm text-slate-600">
+  {% if candidate.departed %}{{ candidate.departed }} no longer follow you and are marked below.{% endif %}
+  {% if candidate.unresolved %}{{ candidate.unresolved }} could not be shown because their profiles are unavailable.{% endif %}
 </p>
 {% endif %}
 
-<p class="mt-4 max-w-2xl text-sm text-slate-600">{{ candidate.why }}</p>
-
-<p class="mt-2 max-w-2xl text-xs text-slate-500">
-  Nothing here is written until you accept.
-  {% if candidate.kind == 'cluster' %}
-  These are the people the cluster was built from — a cluster has no rule to
-  re-run, so this list is what it is.
-  {% else %}
-  Recomputed now from the rule that proposed it, so it reflects today's data
-  rather than the day it was found.
-  {% endif %}
-  {% if candidate.departed %}
-  <strong>{{ candidate.departed }}</strong> no longer follow you and are marked
-  below.
-  {% endif %}
-  {% if candidate.unresolved %}
-  {{ candidate.unresolved }} could not be shown — no profile is stored for them.
-  {% endif %}
-</p>
-
-{% if not members %}
-<p class="mt-10 border border-dashed border-slate-400 px-6 py-12 text-center text-sm text-slate-600">
-  This candidate matches nobody now. It may have been proposed against data that
-  has since changed — rejecting it is the safe call.
-</p>
-<form method="post" action="/circles/discover/{{ candidate.id }}?accept=false" class="mt-4">
-  <button type="submit" class="border border-slate-300 px-3 py-1.5 font-mono text-xs uppercase tracking-widest text-slate-600 hover:border-red-800 hover:text-red-800">
-    reject
-  </button>
-</form>
+{% if members %}
+{{ sort_links({'order': order, 'direction': direction}, [('influence', 'Score', 'desc'), ('followers', 'Followers', 'desc'), ('name', 'Name', 'asc'), ('handle', 'Handle', 'asc')]) }}
+{% if reviewable %}
+<label class="inline-flex min-h-11 items-center gap-2 text-sm">
+  <input type="checkbox" data-select-all form="accept" {% if selection|length == members|length %}checked{% endif %}>
+  Select everyone shown
+</label>
+{% endif %}
+<ul class="divide-y divide-slate-200 border-y border-slate-200">
+  {% for m in members %}
+  <li data-candidate-member class="flex min-w-0 items-start gap-3 py-3">
+    {% if reviewable %}
+    <label class="flex min-h-11 w-11 shrink-0 items-center justify-center">
+      <input type="checkbox" name="did" value="{{ m.did }}" form="accept"
+             {% if selected is not defined or selected is none or m.did in selected %}checked{% endif %}
+             aria-label="Include {{ m.handle or m.did }}">
+    </label>
+    {% endif %}
+    <div class="min-w-0 flex-1">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {{ who(m, follow=false) }}
+        {% if m.display_name %}<span class="break-words text-sm">{{ m.display_name }}</span>{% endif %}
+        {% if not m.is_current %}<span class="text-xs text-slate-500">Departed</span>{% endif %}
+      </div>
+      {{ bio(m) }}
+      {% if m.witnesses %}
+      <p class="mt-2 break-words text-sm text-slate-700">Also followed by accounts you follow
+        {% for w in m.witnesses %}<span class="font-semibold">@{{ w.handle }}</span> ({{ w.people }} in this candidate){{ ', ' if not loop.last else '.' }}{% endfor %}
+      </p>
+      {% elif candidate.kind == 'cluster' %}
+      <p class="mt-2 text-sm text-slate-600">The saved graph has no named shared account to show here.</p>
+      {% else %}
+      <p class="mt-2 break-words text-sm text-slate-700">{{ m.evidence }}</p>
+      {% endif %}
+      {% if m.tags %}<p class="mt-1 break-words text-xs text-slate-500">Circles · {{ m.tags | map(attribute='name') | join(' · ') }}</p>{% endif %}
+    </div>
+  </li>
+  {% endfor %}
+</ul>
 {% else %}
-
-{#- The table is deliberately NOT wrapped in the accept form. who() renders the
-    follow-back control as its own <form>, and a form inside a form is dropped
-    silently by browsers. The checkboxes join by id instead. -#}
-<div class="mt-6 overflow-x-auto">
-  <table class="w-full text-sm">
-    <thead>
-      <tr class="border-b border-slate-300 text-left">
-        <th class="w-8 py-2 pr-2">
-          <input type="checkbox" data-select-all form="accept" checked
-                 aria-label="select all">
-        </th>
-        {{ th(base, 'handle', 'Handle') }}
-        {{ th(base, 'name', 'Name') }}
-        {{ th(base, 'followers', 'Followers', 'right') }}
-        {{ th(base, 'influence', 'Score', 'right') }}
-        <th class="py-2 pr-4 font-mono text-[10px] uppercase tracking-widest text-slate-500">Already tagged</th>
-        <th class="py-2 pr-4 font-mono text-[10px] uppercase tracking-widest text-slate-500">Why</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for m in members %}
-      <tr class="border-b border-slate-100 hover:bg-slate-50 {% if not m.is_current %}opacity-60{% endif %}">
-        <td class="py-2 pr-2">
-          <input type="checkbox" name="did" value="{{ m.did }}" form="accept" checked
-                 aria-label="include {{ m.handle }}">
-        </td>
-        <td class="py-2 pr-4">
-          {{ who(m) }}
-          {% if not m.is_current %}
-          <span class="font-mono text-[10px] uppercase tracking-wider text-slate-400"
-                title="no longer follows you">departed</span>
-          {% endif %}
-          {{ bio(m) }}
-        </td>
-        <td class="py-2 pr-4">{{ m.display_name or "" }}</td>
-        <td class="py-2 pr-4 text-right font-mono tabular-nums text-slate-600">
-          {% if m.followers_count is not none %}{{ "{:,}".format(m.followers_count) }}{% else %}—{% endif %}
-        </td>
-        <td class="py-2 pr-4 text-right font-mono font-semibold tabular-nums">
-          {% if m.influence_score is not none %}{{ m.influence_score }}{% else %}—{% endif %}
-        </td>
-        <td class="py-2 pr-4">
-          {% for t in m.tags %}<span class="mr-1 font-mono text-[10px] uppercase tracking-wider text-slate-500">{{ t.name }}</span>{% else %}<span class="text-slate-300">—</span>{% endfor %}
-        </td>
-        <td class="py-2 pr-4 text-xs text-slate-500">{{ m.evidence }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
-
-<form method="post" action="/circles/discover/{{ candidate.id }}?accept=true" id="accept" data-batch
-      class="sticky bottom-0 z-10 -mx-4 mt-4 flex flex-wrap items-center gap-3
-             border-t border-slate-300 bg-white/95 px-4 py-3 backdrop-blur">
-  <input type="hidden" name="subset" value="1">
-  <span class="font-mono text-[10px] uppercase tracking-widest text-slate-500">
-    <span data-selection-count>{{ members|length }}</span> of {{ members|length }} selected
-  </span>
-  <button type="submit"
-          class="bg-slate-900 px-3 py-1 font-mono text-[10px] uppercase tracking-widest
-                 text-white hover:bg-red-800">create circle with these</button>
-  <span class="text-xs text-slate-400">
-    they are tagged by hand, so the classifier will not undo it
-  </span>
-</form>
-
-<form method="post" action="/circles/discover/{{ candidate.id }}?accept=false" class="mt-3">
-  <button type="submit" class="font-mono text-xs uppercase tracking-widest text-slate-400 hover:text-red-800">
-    reject this candidate
-  </button>
-</form>
+<p class="mt-5 text-sm text-slate-600">This candidate matches nobody now.</p>
 {% endif %}
 
+{% if members and reviewable %}
+<form method="post" action="/circles/discover/{{ candidate.id }}?accept=true" id="accept" data-batch
+      class="sticky bottom-0 z-10 mt-4 flex flex-wrap items-end gap-x-4 gap-y-2 border-t border-slate-300 bg-white/95 py-3 backdrop-blur">
+  <input type="hidden" name="subset" value="1">
+  <input type="hidden" name="revision" value="{{ revision }}">
+  <input type="hidden" name="snapshot" value="{{ snapshot }}">
+  <label class="min-w-0 text-sm">Circle name
+    <input name="name" maxlength="64" required value="{{ name or candidate.label or '' }}"
+           class="block min-h-11 w-56 max-w-full border border-slate-300 px-2">
+  </label>
+  <button class="min-h-11 bg-slate-900 px-3 text-sm font-semibold text-white">Accept selected</button>
+  <span class="pb-1 text-sm text-slate-600" aria-live="polite"><span data-selection-count>{{ selection|length }}</span> selected</span>
+</form>
+{% endif %}
+{% if candidate.decided is none %}
+<form method="post" action="/circles/discover/{{ candidate.id }}?accept=false" class="mt-2">
+  <input type="hidden" name="revision" value="{{ revision }}">
+  <button class="min-h-11 text-sm text-slate-700 underline">Reject candidate</button>
+</form>
+{% endif %}
 {% endblock %}

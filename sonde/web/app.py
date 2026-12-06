@@ -623,40 +623,72 @@ def create_app() -> FastAPI:
     async def groups_index(
         request: Request, slug: str | None = None,
         order: str = "influence", direction: str = "desc",
-        notice: str | None = None,
+        notice: str | None = None, state: str = "all", page: str = "1",
+        overlap_order: str = "containment", overlap_direction: str = "desc",
     ) -> HTMLResponse:
         from sonde.db import store
+        from sonde.web.audience import positive_int
 
+        overlap_order = overlap_order if overlap_order in store.OVERLAP_SORTABLE else "containment"
+        overlap_direction = "asc" if overlap_direction == "asc" else "desc"
+        order = order if order in store.MEMBER_SORTABLE else "influence"
         direction = "asc" if direction == "asc" else "desc"
+        state = state if state in store.MEMBER_FILTERS else "all"
+        per_page = 40
+        total = await store.group_member_count(slug, state) if slug else 0
+        pages = max(1, (total + per_page - 1) // per_page)
+        current_page = min(positive_int(page) or 1, pages)
         return TEMPLATES.TemplateResponse(
             request=request, name="groups.html",
             context={
                 "composition": _composition_bars(await store.composition()),
                 "summary": await store.group_summary(),
                 "slug": slug, "order": order, "direction": direction,
+                "state": state, "page": current_page, "pages": pages,
                 "members": await store.group_members(
-                    slug, order=order, direction=direction) if slug else [],
+                    slug, per_page, order=order, direction=direction, state=state,
+                    offset=(current_page - 1) * per_page) if slug else [],
                 "settings": settings,
                 "notice": notice,
                 "all_tags": await store.group_names(),
                 "archived": await store.archived_groups(),
-                "overlaps": await store.group_overlaps(),
+                "overlaps": await store.group_overlaps(order=overlap_order, direction=overlap_direction),
+                "overlap_order": overlap_order, "overlap_direction": overlap_direction,
             },
         )
 
     @app.get("/circles/discover", response_class=HTMLResponse)
-    async def discover(request: Request) -> HTMLResponse:
+    async def discover(request: Request, status: str = "pending", order: str = "updated",
+                       direction: str = "desc", page: str = "1", notice: str = "") -> HTMLResponse:
         from sonde.db import store
+        from sonde.web.audience import positive_int
 
+        status = status if status in store.CANDIDATE_STATUS else "pending"
+        order = order if order in store.CANDIDATE_QUEUE_SORT else "updated"
+        direction = "asc" if direction == "asc" else "desc"
+        candidates, current_page, pages = await store.group_candidate_page(
+            status, order, direction, positive_int(page) or 1,
+        )
         return TEMPLATES.TemplateResponse(
             request=request, name="discover.html",
             context={
-                "candidates": await store.group_candidates(),
-                "accepted": await store.group_candidates(decided=True, limit=50),
-                "rejected": await store.group_candidates(decided=False, limit=50),
-                "settings": settings,
+                "candidates": candidates, "statuses": store.CANDIDATE_STATUS,
+                "status": status, "order": order, "direction": direction,
+                "page": current_page, "pages": pages, "notice": notice, "settings": settings,
             },
         )
+
+    @app.post("/circles/discover/refresh")
+    async def refresh_circles() -> RedirectResponse:
+        from sonde.db import store
+
+        try:
+            await registry.run("discover", store.discover_group_candidates)
+            await registry.run("latent", store.discover_latent_groups)
+        except Exception:
+            log.exception("Circle discovery refresh failed")
+            return RedirectResponse("/circles/discover?notice=refresh-failed", status_code=303)
+        return RedirectResponse("/circles/discover?notice=refreshed", status_code=303)
 
     @app.get("/circles/discover/{candidate_id}", response_class=HTMLResponse)
     async def preview_candidate(request: Request, candidate_id: int,
@@ -671,6 +703,8 @@ def create_app() -> FastAPI:
         from fastapi import HTTPException
         from sonde.db import store
 
+        order = order if order in store.CANDIDATE_SORTABLE else "influence"
+        direction = "asc" if direction == "asc" else "desc"
         preview = await store.candidate_members(
             candidate_id, order=order, direction=direction)
         if preview is None:
@@ -684,7 +718,8 @@ def create_app() -> FastAPI:
     async def decide(request: Request, candidate_id: int,
                      accept: bool = False,
                      did: list[str] = Form([]),
-                     subset: str = Form("")) -> RedirectResponse:
+                     subset: str = Form(""), name: str = Form(""),
+                     revision: str = Form(""), snapshot: str = Form("")):
         """Accept or reject. `subset` marks a decision made on the preview page.
 
         Without that marker an empty `did` list is simply the list page's
@@ -694,24 +729,35 @@ def create_app() -> FastAPI:
         """
         from sonde.db import store
 
-        if accept and subset:
-            if not did:
-                return RedirectResponse(
-                    f"/circles/discover/{candidate_id}?notice=nobody",
-                    status_code=303)
-            slug = await store.decide_candidate(candidate_id, True, dids=did)
-        else:
-            slug = await store.decide_candidate(candidate_id, accept)
+        if accept and subset and not did:
+            return RedirectResponse(f"/circles/discover/{candidate_id}?notice=nobody", status_code=303)
+        try:
+            slug = await store.decide_candidate(candidate_id, accept, dids=did if subset else None,
+                                                name=name, revision=revision, snapshot=snapshot, require_preview=True)
+        except store.CandidateDecisionError as error:
+            preview = await store.candidate_members(candidate_id)
+            return TEMPLATES.TemplateResponse(
+                request=request, name="discover_detail.html", status_code=409,
+                context={**preview, "settings": settings, "notice": str(error),
+                         "name": name, "selected": set(did) if subset else None},
+            )
         return RedirectResponse(
             f"/circles?slug={slug}" if slug else "/circles/discover", status_code=303
         )
 
     @app.post("/circles/{slug}/{did}/review")
-    async def review_group(slug: str, did: str, keep: bool = True) -> RedirectResponse:
+    async def review_group(request: Request, slug: str, did: str, keep: bool = True,
+                           decision: str = Form(""), observed_at: str = Form("")) -> RedirectResponse:
         from sonde.db import store
 
-        await store.review_group_member(slug, did, keep)
-        return RedirectResponse(f"/circles?slug={slug}", status_code=303)
+        if decision not in {"", "keep", "dismiss"}:
+            return RedirectResponse(f"/circles?slug={slug}&notice=membership-changed#members", status_code=303)
+        updated = await store.review_group_member(slug, did, decision == "keep" if decision else keep,
+                                                  observed_at=observed_at)
+        back = _safe_back(request, f"/circles?slug={slug}")
+        if not updated:
+            back += ("&" if "?" in back else "?") + "notice=membership-changed"
+        return RedirectResponse(f"{back}#members", status_code=303)
 
     async def _apply_tags(back: str, dids: list[str], tag: str,
                           action: str, anchor: str = "tagged") -> RedirectResponse:

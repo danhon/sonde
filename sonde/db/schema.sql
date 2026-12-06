@@ -289,7 +289,10 @@ CREATE TABLE IF NOT EXISTS group_candidates (
     why         TEXT,
     decided     INTEGER,           -- NULL undecided, 1 accepted, 0 rejected
     decided_at  TEXT,
+    accepted_group_id INTEGER REFERENCES groups (id),
     first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT,
+    retired_at TEXT,
     UNIQUE (kind, term)
 );
 

@@ -134,6 +134,9 @@ MIGRATIONS: dict[str, list[tuple[str, str]]] = {
         # no term to re-run later, so accepting it has to use the stored list.
         ("members", "TEXT"),           # JSON array of DIDs
         ("tier", "TEXT"),              # which naming tier produced the label
+        ("accepted_group_id", "INTEGER REFERENCES groups (id)"),
+        ("last_seen_at", "TEXT"),
+        ("retired_at", "TEXT"),
     ],
     "groups": [
         ("archived_at", "TEXT"),
@@ -156,6 +159,10 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
         for name, decl in columns:
             if name not in existing:
                 await conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+    # These tiers were written only by accepting a candidate. Restore surviving
+    # decisions after every required column exists, including after a retry.
+    await conn.execute("""UPDATE group_members SET confirmed = 1, decided_at = created_at
+                          WHERE confirmed IS NULL AND tier IN ('cluster', 'discovered')""")
     # The schema runs before column migrations on existing databases.
     await conn.execute("""CREATE INDEX IF NOT EXISTS idx_int_inbound_reply_parent
                           ON interactions (reply_parent)
@@ -2249,7 +2256,7 @@ async def composition() -> dict:
               AND fs.is_current = 1 AND fs.ignored_at IS NULL""")
     clustered = await _scalar(
         "SELECT COUNT(*) FROM group_candidates WHERE kind = 'cluster' "
-        "AND decided IS NULL")
+        "AND decided IS NULL AND retired_at IS NULL")
     return {"groups": groups, "people_in_a_group": grouped,
             "clusters_proposed": clustered,
             "in_scope": await _in_scope_count()}
@@ -2531,6 +2538,7 @@ async def discover_group_candidates() -> dict:
     db = await _db()
     targets = await group_target_dids(top_n=settings.posts_top_n)
     if not targets:
+        await _publish_candidates([], clusters=False)
         return {"candidates": 0, "by_kind": {}}
     placeholders = ",".join("?" for _ in targets)
 
@@ -2566,20 +2574,7 @@ async def discover_group_candidates() -> dict:
         + discovery.phrase_candidates(documents, covered)
     )
 
-    now = utcnow()
-    for candidate in candidates:
-        # Existing decisions are preserved: a rejected candidate stays rejected
-        # rather than reappearing every time discovery runs.
-        await db.execute(
-            """INSERT INTO group_candidates
-                 (kind, term, label, member_count, why, first_seen_at)
-               VALUES (?,?,?,?,?,?)
-               ON CONFLICT (kind, term) DO UPDATE SET
-                 member_count = excluded.member_count, why = excluded.why""",
-            (candidate["kind"], candidate["term"], candidate["label"],
-             candidate["count"], candidate["why"], now),
-        )
-    await db.commit()
+    await _publish_candidates(candidates, clusters=False)
 
     by_kind: dict[str, int] = {}
     for candidate in candidates:
@@ -2613,6 +2608,7 @@ async def discover_latent_groups() -> dict:
                     if len(s) >= clustering.MIN_SOURCES)
     clusters = clustering.cluster(sources_by_did)
     if not clusters:
+        await _publish_candidates([], clusters=True)
         return {"proposed": 0, "clusters": 0, "placeable": placeable,
                 "reached": len(sources_by_did)}
 
@@ -2690,8 +2686,7 @@ async def discover_latent_groups() -> dict:
         return (f" {share:.0%} of them are already in {names[best]!r} — "
                 f"{'largely a duplicate' if share > 0.7 else 'overlapping but not the same'}.")
 
-    now = utcnow()
-    proposed = 0
+    candidates = []
     by_tier: dict[str, int] = {}
     seen_terms: set[str] = set()
     for members in clusters:
@@ -2703,31 +2698,46 @@ async def discover_latent_groups() -> dict:
             continue
         seen_terms.add(term)
         label = named["label"] or f"Unnamed community of {len(members)}"
-        await db.execute(
-            """INSERT INTO group_candidates
-                 (kind, term, label, member_count, why, first_seen_at,
-                  members, tier)
-               VALUES ('cluster',?,?,?,?,?,?,?)
-               ON CONFLICT (kind, term) DO UPDATE SET
-                 label = excluded.label, member_count = excluded.member_count,
-                 why = excluded.why, members = excluded.members,
-                 tier = excluded.tier
-               WHERE group_candidates.decided IS NULL""",
-            (term, label, len(members), named["why"], now,
-             json.dumps(members), named["tier"]),
-        )
-        proposed += 1
+        candidates.append({"kind": "cluster", "term": term, "label": label,
+                           "count": len(members), "why": named["why"],
+                           "members": json.dumps(members), "tier": named["tier"]})
         by_tier[named["tier"]] = by_tier.get(named["tier"], 0) + 1
-    await db.commit()
-    return {"proposed": proposed, "clusters": len(clusters),
+    await _publish_candidates(candidates, clusters=True)
+    return {"proposed": len(candidates), "clusters": len(clusters),
             "placeable": placeable, "reached": len(sources_by_did),
             "by_tier": by_tier}
+
+
+async def _publish_candidates(candidates: list[dict], *, clusters: bool) -> None:
+    """Replace one discovery source's pending queue while preserving its history."""
+    now = utcnow()
+    observed = json.dumps([[c["kind"], c["term"]] for c in candidates])
+    async with _write_transaction() as db:
+        await db.executemany(
+            """INSERT INTO group_candidates
+                 (kind, term, label, member_count, why, first_seen_at, last_seen_at, members, tier)
+               VALUES (?,?,?,?,?,?,?,?,?)
+               ON CONFLICT (kind, term) DO UPDATE SET
+                 label = excluded.label, member_count = excluded.member_count, why = excluded.why,
+                 last_seen_at = excluded.last_seen_at, members = excluded.members, tier = excluded.tier,
+                 retired_at = NULL
+               WHERE group_candidates.decided IS NULL""",
+            [(c["kind"], c["term"], c["label"], c["count"], c["why"], now, now,
+              c.get("members"), c.get("tier")) for c in candidates],
+        )
+        await db.execute(
+            """UPDATE group_candidates SET retired_at = ?
+                WHERE decided IS NULL AND retired_at IS NULL AND (kind = 'cluster') = ?
+                  AND (kind, term) NOT IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+                                            FROM json_each(?))""",
+            (now, int(clusters), observed),
+        )
 
 
 async def group_candidates(decided: bool | None = None,
                            limit: int = 200) -> list[dict]:
     db = await _db()
-    clause = "decided IS NULL" if decided is None else "decided = ?"
+    clause = "decided IS NULL AND retired_at IS NULL" if decided is None else "decided = ?"
     params: list = [] if decided is None else [int(decided)]
     async with db.execute(
         f"""SELECT * FROM group_candidates WHERE {clause}
@@ -2737,13 +2747,63 @@ async def group_candidates(decided: bool | None = None,
         return [dict(r) for r in await cur.fetchall()]
 
 
-async def decide_candidate(candidate_id: int, accept: bool,
-                           dids: list[str] | None = None) -> str | None:
-    """Commit the decision and any accepted circle members together.
+CANDIDATE_STATUS = {
+    "pending": ("Pending", "decided IS NULL AND retired_at IS NULL"),
+    "older": ("Older", "decided IS NULL AND retired_at IS NOT NULL"),
+    "accepted": ("Accepted", "decided = 1"),
+    "rejected": ("Rejected", "decided = 0"),
+}
+CANDIDATE_QUEUE_SORT = {
+    "updated": "COALESCE(decided_at, last_seen_at, first_seen_at)",
+    "label": "label COLLATE NOCASE", "people": "member_count", "kind": "kind",
+}
 
-    A supplied subset represents manual decisions. Without one, use the
-    evidence recorded by discovery just as the preview does.
-    """
+
+async def group_candidate_page(status: str, order: str, direction: str, page: int,
+                               *, per_page: int = 25) -> tuple[list[dict], int, int]:
+    clause = CANDIDATE_STATUS[status][1]
+    column = CANDIDATE_QUEUE_SORT[order]
+    arrow = "ASC" if direction == "asc" else "DESC"
+    db = await _db()
+    async with db.execute(f"SELECT COUNT(*) FROM group_candidates WHERE {clause}") as cur:
+        total = (await cur.fetchone())[0]
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = min(max(1, page), pages)
+    async with db.execute(
+        f"""SELECT * FROM group_candidates WHERE {clause}
+             ORDER BY {column} {arrow}, label COLLATE NOCASE, id LIMIT ? OFFSET ?""",
+        (per_page, (page - 1) * per_page),
+    ) as cur:
+        return [dict(r) for r in await cur.fetchall()], page, pages
+
+
+class CandidateDecisionError(ValueError):
+    """A decision needs the operator to review the candidate again."""
+
+
+def _candidate_snapshot(dids: Sequence[str]) -> str:
+    return hashlib.sha256(json.dumps(sorted(dids)).encode()).hexdigest()
+
+
+async def _accepted_roster(db: aiosqlite.Connection, candidate) -> str | None:
+    """Follow explicit merges to an active roster, including legacy acceptances."""
+    async with db.execute("""WITH RECURSIVE lineage(slug, archived_at, merged_into) AS (
+              SELECT slug, archived_at, merged_into FROM groups
+               WHERE id = :group_id OR (:group_id IS NULL AND slug = :legacy_slug)
+              UNION
+              SELECT g.slug, g.archived_at, g.merged_into FROM groups g
+                JOIN lineage prior ON g.slug = prior.merged_into
+            )
+            SELECT slug FROM lineage WHERE archived_at IS NULL LIMIT 1""",
+            {"group_id": candidate["accepted_group_id"], "legacy_slug": slugify(candidate["label"])}) as cur:
+        row = await cur.fetchone()
+        return row["slug"] if row else None
+
+
+async def decide_candidate(candidate_id: int, accept: bool,
+                           dids: list[str] | None = None, *, name: str = "", revision: str = "",
+                           snapshot: str = "", require_preview: bool = False) -> str | None:
+    """Save an explicit decision and its evidence in the same transaction."""
     async with _write_transaction() as db:
         async with db.execute(
             "SELECT * FROM group_candidates WHERE id = ?", (candidate_id,)
@@ -2752,35 +2812,67 @@ async def decide_candidate(candidate_id: int, accept: bool,
         if row is None:
             return None
 
-        slug = None
-        if accept:
-            slug = slugify(row["label"])
-            await db.execute(
-                "INSERT INTO groups (slug, name, description, created_at) VALUES (?,?,?,?) "
-                "ON CONFLICT (slug) DO NOTHING",
-                (slug, row["label"], f"Discovered from {row['kind']}: {row['why']}", utcnow()),
-            )
-            group = await _circle_for_write(db, slug)
-            if group["archived_at"]:
-                # A candidate must not implicitly restore or modify an archived circle.
+        if row["decided"] is not None:
+            if row["decided"] != int(accept):
+                raise CandidateDecisionError("already-decided")
+            if not accept:
                 return None
+            return await _accepted_roster(db, row)
 
-            group_id = group["id"]
-            if row["decided"] == 1:
-                return slug
-            if dids is not None:
-                for did in dids:
-                    await _add_circle_member(db, slug, did)
-            elif row["kind"] == "cluster":
-                await _apply_cluster_group(db, group_id, row["members"])
-            else:
-                await _apply_discovered_group(db, group_id, row["kind"], row["term"])
-        elif row["decided"] == 1:
+        if revision and revision != (row["last_seen_at"] or row["first_seen_at"]):
+            raise CandidateDecisionError("members-changed")
+        now = utcnow()
+        if not accept:
+            await db.execute("UPDATE group_candidates SET decided = 0, decided_at = ? WHERE id = ?", (now, candidate_id))
             return None
+        if row["retired_at"]:
+            raise CandidateDecisionError("older")
+        if require_preview and row["kind"] != "cluster" and not snapshot:
+            raise CandidateDecisionError("preview-required")
+
+        name = (name.strip() or row["label"].strip())[:GROUP_NAME_MAX]
+        slug = slugify(name)
+        if not slug:
+            raise CandidateDecisionError("invalid-name")
+        async with db.execute("SELECT 1 FROM groups WHERE slug = ? OR name = ? COLLATE NOCASE", (slug, name)) as cur:
+            if await cur.fetchone():
+                raise CandidateDecisionError("name-in-use")
+
+        matches = dict(await _candidate_matches(row))
+        if matches:
+            placeholders = ",".join("?" for _ in matches)
+            async with db.execute(f"SELECT did FROM actors WHERE did IN ({placeholders})", tuple(matches)) as cur:
+                available = {actor["did"] for actor in await cur.fetchall()}
+        else:
+            available = set()
+        if require_preview and dids is None and available != matches.keys():
+            raise CandidateDecisionError("preview-required")
+        if ((snapshot and snapshot != _candidate_snapshot(available))
+                or (dids is not None and not set(dids) <= available)):
+            raise CandidateDecisionError("members-changed")
+        selected = [did for did in dict.fromkeys(dids if dids is not None else matches) if did in available]
+        if not selected:
+            raise CandidateDecisionError("nobody")
+
+        async with db.execute(
+            "INSERT INTO groups (slug, name, description, created_at) VALUES (?,?,?,?)",
+            (slug, name, f"Discovered from {row['kind']}: {row['why']}", now),
+        ) as cur:
+            group_id = cur.lastrowid
+
+        from sonde.groups import PROPAGATION
+
+        tier, confidence = ("cluster", PROPAGATION) if row["kind"] == "cluster" else ("discovered", 0.8)
+        await db.executemany(
+            """INSERT INTO group_members
+                 (group_id, did, tier, confidence, evidence, created_at, confirmed, decided_at)
+               VALUES (?,?,?,?,?,?,1,?)""",
+            [(group_id, did, tier, confidence, matches[did], now, now) for did in selected],
+        )
 
         await db.execute(
-            "UPDATE group_candidates SET decided = ?, decided_at = ? WHERE id = ?",
-            (int(accept), utcnow(), candidate_id),
+            "UPDATE group_candidates SET decided = 1, decided_at = ?, accepted_group_id = ? WHERE id = ?",
+            (now, group_id, candidate_id),
         )
         return slug
 
@@ -2788,8 +2880,8 @@ async def decide_candidate(candidate_id: int, accept: bool,
 CANDIDATE_SORTABLE = {
     "influence": "a.influence_score",
     "followers": "a.followers_count",
-    "handle": "a.handle",
-    "name": "a.display_name",
+    "handle": "a.handle COLLATE NOCASE",
+    "name": "a.display_name COLLATE NOCASE",
 }
 
 
@@ -2813,24 +2905,11 @@ async def candidate_members(candidate_id: int, *, order: str = "influence",
     if candidate is None:
         return None
     candidate = dict(candidate)
+    if candidate["decided"] == 1:
+        candidate["accepted_slug"] = await _accepted_roster(db, candidate)
 
-    if candidate["kind"] == "cluster":
-        try:
-            dids = json.loads(candidate["members"] or "[]")
-        except (ValueError, TypeError):
-            dids = []
-        evidence = {d: "clusters with this circle in the follow graph" for d in dids}
-    else:
-        # Measured at ~1.8s against the live database, nearly all of it inside
-        # group_target_dids -> sweep_candidate_dids, which reads every current
-        # follower's bio and runs the M18 regex set over it in Python. That cost
-        # is pre-existing and invisible inside classify_groups; this is the first
-        # thing to put it behind a click. Clusters skip it entirely and render
-        # instantly. Not cached, because the preview has to agree exactly with
-        # what accepting would do, and a stale target set would break that.
-        matched = await _discovered_matches(candidate["kind"], candidate["term"])
-        evidence = dict(matched)
-        dids = list(evidence)
+    evidence = dict(await _candidate_matches(candidate))
+    dids = list(evidence)
 
     members: list[dict] = []
     if dids:
@@ -2852,10 +2931,13 @@ async def candidate_members(candidate_id: int, *, order: str = "influence",
         ) as cur:
             members = [dict(r) for r in await cur.fetchall()]
 
-    tags = await tags_for_many([m["did"] for m in members])
+    resolved = [m["did"] for m in members]
+    tags = await tags_for_many(resolved)
+    witnesses = await _candidate_witnesses(db, resolved) if candidate["kind"] == "cluster" else {}
     for member in members:
         member["evidence"] = evidence.get(member["did"], "")
         member["tags"] = tags.get(member["did"], [])
+        member["witnesses"] = witnesses.get(member["did"], [])
 
     # A cluster's members were captured when it was found, so some may have
     # departed since. Showing them marked beats dropping them silently: a
@@ -2865,52 +2947,44 @@ async def candidate_members(candidate_id: int, *, order: str = "influence",
     # DIDs we hold no actor row for at all — they cannot be rendered, and a
     # count that ignored them would not add up.
     candidate["unresolved"] = len(dids) - len(members)
-    return {"candidate": candidate, "members": members,
+    return {"candidate": candidate, "members": members, "snapshot": _candidate_snapshot(resolved),
             "order": order, "direction": direction}
 
 
-async def _apply_cluster_group(db: aiosqlite.Connection, group_id: int,
-                               members_json: str | None) -> None:
-    from sonde.groups import PROPAGATION
+async def _candidate_witnesses(db: aiosqlite.Connection, dids: Sequence[str]) -> dict[str, list[dict]]:
+    if not dids:
+        return {}
+    placeholders = ",".join("?" for _ in dids)
+    async with db.execute(f"""WITH evidence AS MATERIALIZED (
+              SELECT e.did, e.source_did, a.handle, COUNT(*) OVER (PARTITION BY e.source_did) AS people
+                FROM affinity_edges e LEFT JOIN actors a ON a.did = e.source_did
+               WHERE e.did IN ({placeholders})
+            ), ranked AS (
+              SELECT *, ROW_NUMBER() OVER (PARTITION BY did ORDER BY people DESC, handle, source_did) AS position
+                FROM evidence WHERE people > 1 AND handle IS NOT NULL
+            )
+            SELECT did, handle, people FROM ranked WHERE position <= 3 ORDER BY did, position""", tuple(dids)) as cur:
+        result: dict[str, list[dict]] = {}
+        for row in await cur.fetchall():
+            result.setdefault(row["did"], []).append(dict(row))
+        return result
 
+
+async def _candidate_matches(candidate) -> list[tuple[str, str]]:
+    if candidate["kind"] != "cluster":
+        return await _discovered_matches(candidate["kind"], candidate["term"])
     try:
-        members = json.loads(members_json or "[]")
+        members = json.loads(candidate["members"] or "[]")
     except (ValueError, TypeError):
-        return
-
-    now = utcnow()
-    await db.executemany(
-        """INSERT INTO group_members
-             (group_id, did, tier, confidence, evidence, created_at)
-           VALUES (?,?,?,?,?,?)
-           ON CONFLICT (group_id, did) DO NOTHING""",
-        [(group_id, did, "cluster", PROPAGATION,
-          "clusters with this circle in the follow graph", now) for did in members],
-    )
-
-
-async def _apply_discovered_group(db: aiosqlite.Connection, group_id: int,
-                                  kind: str, term: str) -> None:
-    """Populate an accepted circle using the rule that proposed it."""
-    matched = await _discovered_matches(kind, term)
-    now = utcnow()
-    await db.executemany(
-        """INSERT INTO group_members
-             (group_id, did, tier, confidence, evidence, created_at)
-           VALUES (?,?,?,?,?,?)
-           ON CONFLICT (group_id, did) DO NOTHING""",
-        [(group_id, did, "discovered", 0.8, evidence, now) for did, evidence in matched],
-    )
+        return []
+    if not isinstance(members, list):
+        return []
+    return [(did, "Grouped using accounts you follow that also follow this person")
+            for did in members if isinstance(did, str)]
 
 
 async def _discovered_matches(kind: str, term: str) -> list[tuple[str, str]]:
-    """Who a rule-based candidate would contain, and why — writing nothing.
-
-    Split out of `_apply_discovered_group` so the preview and the accept run the
-    same matcher. They used to be able to disagree silently: what discovery
-    counted when it proposed a candidate and what this rebuilt when the operator
-    accepted it were separate code, and nothing compared them.
-    """
+    """Use the same evidence for previewing and accepting a rule-based candidate."""
     db = await _db()
     targets = await group_target_dids(top_n=settings.posts_top_n)
     if not targets:
@@ -3270,8 +3344,8 @@ async def merge_groups(source_slug: str, target_slug: str) -> dict:
         # Conflicts keep the target's existing evidence or explicit removal.
         async with db.execute(
             """INSERT INTO group_members
-                 (group_id, did, tier, confidence, evidence, source_url, created_at)
-               SELECT ?, did, tier, confidence, evidence, source_url, ?
+                 (group_id, did, tier, confidence, evidence, source_url, created_at, confirmed, decided_at)
+               SELECT ?, did, tier, confidence, evidence, source_url, ?, confirmed, decided_at
                  FROM group_members
                 WHERE group_id = ? AND COALESCE(confirmed, 1) = 1
                ON CONFLICT (group_id, did) DO NOTHING""",
@@ -3287,7 +3361,16 @@ async def merge_groups(source_slug: str, target_slug: str) -> dict:
                 "considered": considered, "target": target_slug}
 
 
-async def group_overlaps(min_shared: int = 1, limit: int = 40) -> list[dict]:
+OVERLAP_SORTABLE = {
+    "containment": "(1.0 * shared / MIN(sa.n, sb.n))",
+    "smaller": "(CASE WHEN sa.n <= sb.n THEN a.name ELSE b.name END) COLLATE NOCASE",
+    "larger": "(CASE WHEN sa.n <= sb.n THEN b.name ELSE a.name END) COLLATE NOCASE",
+    "shared": "shared",
+}
+
+
+async def group_overlaps(min_shared: int = 1, limit: int = 40, *,
+                         order: str = "containment", direction: str = "desc") -> list[dict]:
     """Pairs of live groups sharing members, most contained first.
 
     Presented as a fact rather than a recommendation, deliberately. High overlap
@@ -3299,8 +3382,10 @@ async def group_overlaps(min_shared: int = 1, limit: int = 40) -> list[dict]:
     rules never found.
     """
     db = await _db()
+    column = OVERLAP_SORTABLE[order]
+    arrow = "ASC" if direction == "asc" else "DESC"
     async with db.execute(
-        """WITH live AS (
+        f"""WITH live AS (
                SELECT g.id, g.slug, g.name, m.did
                  FROM groups g
                  JOIN group_members m ON m.group_id = g.id
@@ -3315,7 +3400,7 @@ async def group_overlaps(min_shared: int = 1, limit: int = 40) -> list[dict]:
              JOIN sizes sb ON sb.id = b.id
             GROUP BY a.id, b.id
            HAVING shared >= ?
-            ORDER BY (1.0 * shared / MIN(sa.n, sb.n)) DESC, shared DESC
+            ORDER BY {column} {arrow}, shared DESC, a.id, b.id
             LIMIT ?""",
         (min_shared, limit),
     ) as cur:
@@ -3462,11 +3547,22 @@ MEMBER_SORTABLE = {
     "name": "a.display_name",
     "confidence": "m.confidence",
     "tier": "m.tier",
+    "circles": "circle_count",
+    "state": "COALESCE(m.confirmed, 0)",
+    "evidence": "m.evidence COLLATE NOCASE",
 }
+
+MEMBER_FILTERS = {"all": "m.confirmed IS NOT 0", "unreviewed": "m.confirmed IS NULL", "confirmed": "m.confirmed = 1"}
+
+
+async def group_member_count(slug: str, state: str) -> int:
+    return await _scalar(f"""SELECT COUNT(*) FROM group_members m JOIN groups g ON g.id = m.group_id
+                              JOIN actors a USING (did)
+                              WHERE g.slug = ? AND g.archived_at IS NULL AND {MEMBER_FILTERS[state]}""", (slug,))
 
 
 async def group_members(slug: str, limit: int = 200, *, order: str = "influence",
-                        direction: str = "desc") -> list[dict]:
+                        direction: str = "desc", state: str = "all", offset: int = 0) -> list[dict]:
     column = MEMBER_SORTABLE.get(order, MEMBER_SORTABLE["influence"])
     arrow = "ASC" if direction == "asc" else "DESC"
     db = await _db()
@@ -3474,16 +3570,18 @@ async def group_members(slug: str, limit: int = 200, *, order: str = "influence"
         f"""SELECT a.did, a.handle, a.display_name, a.avatar_url,
                    a.description,
                    a.followers_count, a.influence_score, a.verified_status,
-                   m.tier, m.confidence, m.evidence, m.confirmed,
+                   m.tier, m.confidence, m.evidence, m.confirmed, m.created_at,
+                   (SELECT COUNT(*) FROM group_members gm JOIN groups cg ON cg.id=gm.group_id
+                     WHERE gm.did = m.did AND cg.archived_at IS NULL AND gm.confirmed IS NOT 0) AS circle_count,
                    (mf.did IS NOT NULL) AS is_mutual
               FROM group_members m
               JOIN groups g ON g.id = m.group_id
               JOIN actors a USING (did)
               LEFT JOIN my_follows mf ON mf.did = a.did
              WHERE g.slug = ? AND g.archived_at IS NULL
-               AND COALESCE(m.confirmed, 1) = 1
-             ORDER BY {column} {arrow} NULLS LAST, a.handle ASC LIMIT ?""",
-        (slug, limit),
+               AND {MEMBER_FILTERS[state]}
+             ORDER BY {column} {arrow} NULLS LAST, a.handle ASC, a.did LIMIT ? OFFSET ?""",
+        (slug, limit, offset),
     ) as cur:
         rows = [dict(r) for r in await cur.fetchall()]
 
@@ -3637,14 +3735,15 @@ async def _groups_for(db: aiosqlite.Connection, did: str) -> list[dict]:
         return [dict(r) for r in await cur.fetchall()]
 
 
-async def review_group_member(group_slug: str, did: str, confirmed: bool) -> None:
-    db = await _db()
-    await db.execute(
-        "UPDATE group_members SET confirmed = ? WHERE did = ? AND group_id = "
-        "(SELECT id FROM groups WHERE slug = ?)",
-        (1 if confirmed else 0, did, group_slug),
-    )
-    await db.commit()
+async def review_group_member(group_slug: str, did: str, confirmed: bool, *, observed_at: str = "") -> bool:
+    async with _write_transaction() as db:
+        async with db.execute(
+            """UPDATE group_members SET confirmed = ?, decided_at = ?
+                WHERE did = ? AND confirmed IS NULL AND (? = '' OR created_at = ?)
+                  AND group_id = (SELECT id FROM groups WHERE slug = ? AND archived_at IS NULL)""",
+            (int(confirmed), utcnow(), did, observed_at, observed_at, group_slug),
+        ) as cur:
+            return cur.rowcount == 1
 
 
 async def _circle_for_write(db: aiosqlite.Connection, slug: str) -> aiosqlite.Row | None:
