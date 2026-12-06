@@ -324,9 +324,8 @@
 })();
 
 (function () {
-  // Progressive enhancement only. Without this the checkboxes and both submit
-  // buttons still work exactly as they do with it; only the running count and
-  // the select-all box are lost. Nothing here is load-bearing.
+  // The browser submits checked member inputs. Search and shortcuts change
+  // what is shown or selected, while the standard form saves the decision.
   document.querySelectorAll("form[data-batch]").forEach(function (form) {
     // form.elements, NOT form.querySelectorAll. The row checkboxes are not
     // descendants of the form — they join it with form="batch" so the table
@@ -336,22 +335,61 @@
     const count = form.querySelector("[data-selection-count]");
     // Also outside the form, for the same reason.
     const all = Array.from(form.elements).find((el) => el.hasAttribute("data-select-all"));
+    const review = form.closest("[data-candidate-review]");
+    const rows = review ? boxes.map((box) => box.closest("[data-candidate-member]")) : [];
+    const accept = form.querySelector("[data-review-accept]");
+    const matchStatus = form.querySelector("[data-review-match-status]");
+    const shown = () => review ? boxes.filter((_, index) => !rows[index].hidden) : boxes;
 
     function recount() {
       const selected = boxes.filter((b) => b.checked).length;
       if (count) count.textContent = selected;
       if (all) {
-        all.checked = boxes.length > 0 && selected === boxes.length;
-        all.indeterminate = selected > 0 && selected < boxes.length;
+        const visible = shown();
+        const visibleSelected = visible.filter((b) => b.checked).length;
+        all.disabled = visible.length === 0;
+        all.checked = visible.length > 0 && visibleSelected === visible.length;
+        all.indeterminate = visibleSelected > 0 && visibleSelected < visible.length;
+        if (matchStatus) {
+          const hiddenSelected = selected - visibleSelected;
+          matchStatus.hidden = visible.length === boxes.length;
+          matchStatus.textContent = `${visible.length} shown${hiddenSelected ? ` · ${hiddenSelected} selected outside search` : ""}`;
+        }
       }
+      if (accept) accept.disabled = selected === 0;
     }
 
     boxes.forEach((box) => box.addEventListener("change", recount));
     if (all) {
       all.addEventListener("change", function () {
-        boxes.forEach((box) => { box.checked = all.checked; });
+        shown().forEach((box) => { box.checked = all.checked; });
         recount();
       });
+    }
+    if (review) {
+      const search = review.querySelector("[data-review-search]");
+      const empty = review.querySelector("[data-review-empty]");
+      const searchable = rows.map((row) => row.textContent.toLocaleLowerCase());
+      search.addEventListener("input", function () {
+        const terms = search.value.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+        rows.forEach((row, index) => { row.hidden = !terms.every((term) => searchable[index].includes(term)); });
+        empty.hidden = shown().length > 0;
+        recount();
+      });
+      review.querySelector("[data-review-clear]").addEventListener("click", function () {
+        boxes.forEach((box) => { box.checked = false; });
+        recount();
+      });
+      boxes.forEach((box) => box.addEventListener("keydown", function (event) {
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        const visible = shown();
+        const next = visible[visible.indexOf(box) + (event.key === "ArrowDown" ? 1 : -1)];
+        if (next) {
+          event.preventDefault();
+          next.focus();
+        }
+      }));
+      review.querySelectorAll("[data-review-enhanced]").forEach((element) => { element.hidden = false; });
     }
     recount();
   });

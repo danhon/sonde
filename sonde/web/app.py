@@ -736,10 +736,13 @@ def create_app() -> FastAPI:
                                                 name=name, revision=revision, snapshot=snapshot, require_preview=True)
         except store.CandidateDecisionError as error:
             preview = await store.candidate_members(candidate_id)
+            selected = set(did)
+            if accept and not subset and str(error) == "name-in-use":
+                selected = {member["did"] for member in preview["members"]}
             return TEMPLATES.TemplateResponse(
                 request=request, name="discover_detail.html", status_code=409,
                 context={**preview, "settings": settings, "notice": str(error),
-                         "name": name, "selected": set(did) if subset else None},
+                         "name": name, "selected": selected},
             )
         return RedirectResponse(
             f"/circles?slug={slug}" if slug else "/circles/discover", status_code=303

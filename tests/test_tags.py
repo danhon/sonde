@@ -1100,6 +1100,31 @@ async def test_cluster_preview_places_saved_witness_evidence_in_the_selection_ro
     assert 'name="did"' in first_row and 'source.bsky.social' in first_row
 
 
+async def test_quick_candidate_review_starts_empty_and_saves_only_the_selected_people(db, client):
+    import re
+
+    from tests.test_groups import add
+
+    first, second = "did:plc:first", "did:plc:second"
+    await add(first, is_verified=True, description="Local reporting and public records")
+    await add(second, is_verified=True, description="Builds games")
+    candidate = await seed_cluster([first, second], "Quick review")
+    path = f"/circles/discover/{candidate}"
+    page = client.get(path)
+
+    checkboxes = re.findall(r'<input\b[^>]*name="did"[^>]*>', page.text)
+    assert len(checkboxes) == 2 and all("checked" not in box for box in checkboxes)
+    assert 'data-selection-count>0<' in page.text
+    assert page.text.index('id="accept"') < page.text.index('data-candidate-member')
+    assert 'data-review-search' in page.text and 'Select shown' in page.text
+    assert re.search(r'<span data-review-enhanced hidden>\s*<label[^>]*>\s*<input[^>]*data-select-all', page.text)
+
+    result = client.post(path + "?accept=true", data={"subset": "1", "did": first}, follow_redirects=False)
+    assert result.headers["location"] == "/circles?slug=quick-review"
+    member, = await store.group_members("quick-review")
+    assert member["did"] == first and member["confirmed"] == 1
+
+
 async def test_the_roster_can_confirm_a_suggestion_and_reject_a_stale_review(db, client):
     from tests.test_groups import add
 
