@@ -10,54 +10,67 @@
   <link rel="stylesheet" href="{{ static_url('app.css') }}">
 </head>
 <body class="bg-slate-100 text-slate-900 antialiased">
-  {#- The nav is written TWICE, and that is deliberate.
+  {%- set bot_reports = ('/bots', 'Bot reports') -%}
+  {%- set primary = [('/followers', 'Followers'), ('/circles', 'Circles'), bot_reports,
+                      ('/settings', 'Settings')] -%}
+  {%- set sections = [
+        ('Audience', [
+          ('/important-followers', 'Important followers'), ('/reputation', 'Reputation'),
+          ('/audience-composition', 'Audience composition'), ('/influential', 'Influential'),
+          ('/verified', 'Verified'), ('/institutions', 'Institutions'), ('/ignored', 'Hidden')]),
+        ('Discovery', [
+          ('/circles/discover', 'Discover circles'), ('/follow-suggestions', 'Follow suggestions')]),
+        ('Activity', [
+          ('/post-responses', 'Post responses'), ('/relationships', 'Relationships'), ('/changes', 'Changes')]),
+      ] -%}
+  {%- set current = namespace(href='') -%}
+  {%- set path = request.url.path if request else '/' -%}
+  {%- for href, label in primary + (sections | map(attribute=1) | sum(start=[])) -%}
+    {%- if (path == href or path.startswith(href ~ '/')) and href|length > current.href|length -%}
+      {%- set current.href = href -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {%- set more_active = current.href and current.href not in (primary | map(attribute=0) | list) -%}
 
-      M19 first shipped one shared block: a <details> whose panel was forced
-      visible at desktop with `display: flex`. A closed <details> does not
-      PAINT its slotted content, whatever display the child is given — so the
-      desktop nav had no links at all. They were in the DOM, with real bounding
-      boxes and `display: flex`, and simply never drawn; the nav collapsed from
-      95px to 35px. Measured identically in Chromium and WebKit, so this was
-      never Safari-specific — it broke everywhere, and Safari is where it got
-      noticed.
+  {% macro nav_link(href, label, extra='') -%}
+  <a href="{{ href }}" class="flex min-h-11 items-center rounded px-2 text-sm text-slate-700 hover:bg-slate-100 hover:text-red-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-800 aria-[current=page]:bg-red-50 aria-[current=page]:font-semibold aria-[current=page]:text-red-800 {{ extra }}"
+     {% if current.href == href %}aria-current="page"{% endif %}>{{ label }}</a>
+  {%- endmacro %}
 
-      The eval missed it because every check it had was rect-based, and a
-      laid-out-but-unpainted element has a perfectly good rect. It now asks
-      `checkVisibility()` instead.
+  {% macro secondary_links() -%}
+  <div class="grid grid-cols-2 items-start gap-3 sm:grid-cols-3">
+    {% for section, links in sections %}
+    <div class="min-w-0">
+      <h2 class="px-2 text-xs font-semibold text-slate-500">{{ section }}</h2>
+      {% for href, label in links %}
+      {{ nav_link(href, label, 'break-words') }}
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+  {%- endmacro %}
 
-      So: a plain row, and a real disclosure, neither depending on overriding
-      the other's native behaviour. The link list is shared, so there is one
-      place to edit.
-
-      The split is at xl:, not sm:, because measurement says the row genuinely
-      needs 1,280px — below that it overflowed its own container by 121–505px,
-      which it did before M19 as well. The disclosure covers that band instead.
-      Desktop links use a tighter gap so the report fits at that breakpoint. -#}
-  {%- set NAV = [
-        ('/followers', 'Followers'), ('/influential', 'Influential'),
-        ('/verified', 'Verified'), ('/circles', 'Circles'),
-        ('/institutions', 'Institutions'), ('/relationships', 'Relationships'),
-        ('/post-responses', 'Post responses'),
-        ('/changes', 'Changes'), ('/ignored', 'Hidden'),
-        ('/settings', 'Settings')] -%}
-  <nav class="border-b-2 border-slate-900 bg-white">
-    {#- Keep a single row at desktop. The actor label can truncate for longer handles. -#}
-    <div class="mx-auto hidden max-w-6xl items-baseline gap-4 px-6 py-4 xl:flex">
-      <a href="/" class="font-mono text-xl font-semibold tracking-tight">sonde</a>
-      {%- for href, label in NAV %}
-      <a href="{{ href }}"
-         class="shrink-0 font-mono text-xs uppercase tracking-widest text-slate-500 hover:text-red-800 aria-[current=true]:font-semibold aria-[current=true]:text-red-800"
-         {% if request and (request.url.path == href or request.url.path.startswith(href ~ '/')) %}aria-current="true"{% endif %}>{{ label }}</a>
-      {%- endfor %}
-      <span class="ml-auto min-w-0 truncate font-mono text-xs uppercase tracking-widest text-slate-400">{{ settings.actor_label }}</span>
-      {#- The build stamp opens a panel saying whether the branch has moved past
-          what is running. A native <details>, so with JavaScript off it still
-          opens and still shows the commit and the build time — only the
-          comparison, which has to be fetched, is missing. -#}
-      <details class="relative" id="build">
-        <summary class="cursor-pointer list-none font-mono text-xs text-slate-400 hover:text-red-800"
-                 title="what's deployed, and whether main has moved past it">
-          {{ settings.build_sha }}<span data-build-dot></span>
+  <nav aria-label="Main navigation" class="border-b-2 border-slate-900 bg-white">
+    {# Separate shells keep the desktop links and mobile shortcuts visible
+       while the native disclosure panels are closed. #}
+    <div data-nav-desktop class="relative mx-auto hidden max-w-6xl items-center gap-2 px-6 py-2 lg:flex">
+      <a href="/" aria-label="Sonde dashboard" class="mr-3 flex min-h-11 items-center font-mono text-xl font-semibold tracking-tight">sonde</a>
+      {% for href, label in primary %}
+      {{ nav_link(href, label, 'shrink-0') }}
+      {% endfor %}
+      <details id="nav-more" data-primary-menu data-nav-disclosure class="shrink-0">
+        <summary class="flex min-h-11 cursor-pointer list-none items-center gap-1 rounded px-2 text-sm hover:bg-slate-100 hover:text-red-800 {% if more_active %}bg-red-50 font-semibold text-red-800{% else %}text-slate-700{% endif %}">
+          More <span aria-hidden="true" class="text-xs">▾</span>
+        </summary>
+        <div class="absolute left-6 top-full z-30 w-[30rem] max-w-[calc(100%_-_3rem)] rounded border border-slate-300 bg-white p-3 shadow-lg">
+          {{ secondary_links() }}
+        </div>
+      </details>
+      <span class="ml-auto min-w-0 truncate font-mono text-xs text-slate-500">{{ settings.actor_label }}</span>
+      <details class="relative" id="build" data-nav-disclosure>
+        <summary aria-label="Build status" class="flex min-h-11 cursor-pointer list-none items-center gap-1 font-mono text-xs text-slate-500 hover:text-red-800"
+                 title="See what is deployed and whether the branch has moved past it">
+          {{ settings.build_sha or 'Build' }}<span data-build-dot></span>
         </summary>
         <div class="absolute right-0 z-30 mt-2 w-80 border border-slate-300 bg-white p-3 text-left shadow-lg">
           <p class="font-mono text-[10px] uppercase tracking-widest text-slate-500">Deployed</p>
@@ -72,26 +85,23 @@
       </details>
     </div>
 
-    {#- Below xl: — a native disclosure. The panel is only ever shown by the
-        browser's own open/closed handling, which every engine agrees on. -#}
-    <details class="group px-4 xl:hidden" id="nav">
-      <summary class="flex cursor-pointer items-center justify-between">
-        <a href="/" class="py-3 font-mono text-xl font-semibold tracking-tight">sonde</a>
-        <span class="flex items-center gap-2 py-3 pl-4 font-mono text-xs uppercase tracking-widest text-slate-500">
-          <span aria-hidden="true" class="text-base leading-none group-open:hidden">☰</span>
-          <span aria-hidden="true" class="hidden text-base leading-none group-open:inline">✕</span>
-          Menu
-        </span>
-      </summary>
-      <div class="flex flex-col pb-2">
-        {%- for href, label in NAV %}
-        <a href="{{ href }}"
-           class="flex min-h-[44px] items-center border-t border-slate-100 font-mono
-                  text-xs uppercase tracking-widest text-slate-500 hover:text-red-800 aria-[current=true]:font-semibold aria-[current=true]:text-red-800"
-           {% if request and (request.url.path == href or request.url.path.startswith(href ~ '/')) %}aria-current="true"{% endif %}>{{ label }}</a>
-        {%- endfor %}
+    <div data-nav-mobile class="relative mx-auto flex max-w-6xl items-start justify-between gap-x-2 px-4 lg:hidden">
+      <div class="flex min-w-0 flex-wrap items-center gap-x-3">
+        <a href="/" aria-label="Sonde dashboard" class="flex min-h-14 min-w-0 items-center break-all font-mono text-xl font-semibold tracking-tight">sonde</a>
+        {{ nav_link(bot_reports[0], bot_reports[1], 'min-w-0 break-words') }}
       </div>
-    </details>
+      <details class="shrink-0" id="nav" data-primary-menu data-nav-disclosure>
+        <summary class="flex min-h-14 cursor-pointer list-none items-center px-2 text-sm font-medium text-slate-700">Menu</summary>
+        <div class="absolute inset-x-0 top-full z-30 max-h-[65vh] overflow-y-auto overscroll-contain border border-slate-300 bg-white px-3 pb-3 shadow-lg">
+          <div class="mb-3 flex flex-wrap items-center gap-x-2 border-b border-slate-200 py-1">
+            {% for href, label in primary if href != bot_reports[0] %}
+            {{ nav_link(href, label) }}
+            {% endfor %}
+          </div>
+          {{ secondary_links() }}
+        </div>
+      </details>
+    </div>
 
     {# Live activity. Present on every page: the question is "is it doing
        anything", and you shouldn't have to be on /settings to answer it. #}

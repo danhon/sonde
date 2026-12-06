@@ -49,7 +49,7 @@ VIEWPORTS = [(320, 568), (375, 667), (390, 844), (768, 1024),
 
 ROUTES = ["/", "/followers", "/influential", "/verified", "/circles",
           "/circles/discover", "/institutions", "/relationships", "/changes",
-          "/ignored", "/settings", "/post-responses",
+          "/ignored", "/settings", "/post-responses", "/bots",
           # Sorted and filtered variants: the widest tables in the app, and the
           # state a phone is most likely to be left in.
           "/followers?order=followers&direction=desc",
@@ -69,9 +69,11 @@ MIN_TAP_PX = 44
 
 # Every section of the app. Being in the DOM is not enough — these must be
 # visible and clickable.
-EXPECTED_LINKS = ["/followers", "/influential", "/verified", "/circles",
-                  "/institutions", "/relationships", "/changes", "/ignored",
-                  "/settings", "/post-responses"]
+EXPECTED_LINKS = {"/followers", "/circles", "/bots", "/settings",
+                  "/important-followers", "/reputation", "/audience-composition",
+                  "/influential", "/verified", "/institutions", "/ignored",
+                  "/circles/discover", "/follow-suggestions", "/post-responses",
+                  "/relationships", "/changes"}
 
 OVERFLOW_JS = """() => {
     const d = document.documentElement;
@@ -107,16 +109,13 @@ OVERFLOW_JS = """() => {
 # Chrome that collapses onto itself. Kept alongside the visibility check
 # because the two catch different shapes of the same class of bug.
 NAV_OVERLAP_JS = """() => {
-    const inClosedMenu = (el) => {
-        const d = el.closest("details");
-        return !!d && !d.open;
-    };
-    const nav = document.querySelector("nav");
+    const nav = document.querySelector('nav[aria-label="Main navigation"]');
     const strip = document.getElementById("activity");
     if (!nav || !strip) return null;
     const s = strip.getBoundingClientRect();
     const bad = [];
     for (const a of nav.querySelectorAll("a[href]")) {
+        if (a.closest("details:not([open])")) continue;
         if (a.checkVisibility && !a.checkVisibility({checkVisibilityCSS: true}))
             continue;
         const r = a.getBoundingClientRect();
@@ -136,7 +135,8 @@ NAV_OVERLAP_JS = """() => {
 # nav the user could not see. This is the predicate that tells them apart.
 VISIBLE_NAV_JS = """() => {
     const out = [];
-    for (const a of document.querySelectorAll("nav a[href]")) {
+    for (const a of document.querySelectorAll('nav[aria-label="Main navigation"] a[href]')) {
+        if (a.closest("details:not([open])")) continue;
         const painted = a.checkVisibility
             ? a.checkVisibility({checkVisibilityCSS: true, checkOpacity: true})
             : a.getBoundingClientRect().height > 0;
@@ -275,15 +275,13 @@ async def main() -> int:
                     # split moved from sm: to xl:. What matters is only whether
                     # a person can get to every section.
                     visible = set(await page.evaluate(VISIBLE_NAV_JS))
-                    missing = set(EXPECTED_LINKS) - visible
+                    if "/bots" not in visible:
+                        failures.append(f"{where}: Bot reports is hidden behind the menu")
+                    missing = EXPECTED_LINKS - visible
                     opened_menu = False
                     if missing:
-                        # `details#nav`, not "the first details in the nav".
-                        # The build-status panel is also a <details> up there
-                        # and, being inside the desktop-only row, is invisible
-                        # at narrow widths — so matching positionally reported
-                        # "no usable menu" on every page at 1024px.
-                        summary = page.locator("nav details#nav summary")
+                        # Target the visible navigation disclosure, never the build panel.
+                        summary = page.locator("nav details[data-primary-menu] > summary:visible")
                         # `is_visible` before clicking, and a short timeout: the
                         # regression left both the row and the menu button
                         # unpainted, and a blind click just hangs for 30s
@@ -305,12 +303,15 @@ async def main() -> int:
                                     f"({type(exc).__name__})")
                             if opened_menu:
                                 visible = set(await page.evaluate(VISIBLE_NAV_JS))
-                                missing = set(EXPECTED_LINKS) - visible
+                                missing = EXPECTED_LINKS - visible
                                 if missing:
                                     failures.append(
                                         f"{where}: {len(missing)} sections still "
                                         f"unreachable after opening the menu — "
                                         f"{sorted(missing)}")
+                                menu_overflow = await page.evaluate(OVERFLOW_JS)
+                                if menu_overflow:
+                                    failures.append(f"{where}: open menu widens the page by {menu_overflow['over']}px")
 
                     # Touch sizing only matters where there is touch, but the
                     # menu is measured wherever it is the way in.

@@ -139,20 +139,18 @@ def test_the_two_nav_variants_are_mutually_exclusive():
         "the disclosure panel is being revealed by a CSS override again"
     )
     # The disclosure hides at some breakpoint, and a separate row appears there.
-    hide = re.search(r"<details[^>]*\b(sm|md|lg|xl):hidden", details)
+    hide = re.search(r"<div data-nav-mobile[^>]*\b(sm|md|lg|xl):hidden", nav)
     assert hide, "the disclosure never hides on wide screens"
     breakpoint_ = hide.group(1)
-    assert f"{breakpoint_}:flex" in nav, (
+    assert re.search(rf"<div data-nav-desktop[^>]*\b{breakpoint_}:flex", nav), (
         f"the disclosure hides at {breakpoint_}: but no row appears there"
     )
 
 
 def test_both_nav_variants_carry_every_section():
-    """One shared link list, so the two variants cannot drift apart."""
+    """Both menus reuse the same set of secondary destinations."""
     nav = BASE[BASE.index("<nav"):BASE.index("</nav>")]
-    assert nav.count("{%- for href, label in NAV %}") == 2, (
-        "nav links are no longer generated from the shared NAV list"
-    )
+    assert nav.count("{{ secondary_links() }}") == 2
 
 
 def test_the_nav_row_never_reverts_to_a_rigid_flex_row():

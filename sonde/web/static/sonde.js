@@ -3,6 +3,28 @@
 // in templates: put behaviour here.
 
 (function () {
+  const menus = document.querySelectorAll("[data-nav-disclosure]");
+  if (!menus.length) return;
+
+  document.addEventListener("click", function (event) {
+    menus.forEach((menu) => {
+      if (menu.open && !menu.contains(event.target)) menu.open = false;
+    });
+  });
+  menus.forEach((menu) => {
+    menu.addEventListener("focusout", function (event) {
+      if (!menu.contains(event.relatedTarget)) menu.open = false;
+    });
+    menu.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape" || !menu.open) return;
+      menu.open = false;
+      menu.querySelector("summary").focus();
+      event.preventDefault();
+    });
+  });
+})();
+
+(function () {
   const progress = document.querySelector("[data-setup-progress]");
   if (!progress) return;
 

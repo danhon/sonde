@@ -144,10 +144,10 @@ result; CI's `make css-check` fails when they disagree. Pages send a
 attribute (`sonde/web/headers.py`).
 ## Bot analytics
 
-Open `/bots` to see each enrolled Bluesky account's interactions and posts
-over time. Select a day, interaction kind, or post to see the underlying
-activity. The comparison uses the median number of responses in a post's
-first 24 hours, using completed windows with coverage.
+Open **Bot reports** in the top navigation to see each enrolled Bluesky
+account's interactions and posts over time. Select a day, interaction kind, or
+post to see the underlying activity. The comparison uses the median number of
+responses in a post's first 24 hours, using completed windows with coverage.
 
 Enroll accounts in the host's `.env` using their stable Bluesky DIDs and a
 dedicated app password for each account.

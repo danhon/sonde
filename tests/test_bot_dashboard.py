@@ -59,6 +59,17 @@ async def test_bot_portfolio_renders_before_enrollment(client):
     assert "No bot accounts enrolled" in response.text
 
 
+async def test_bot_reports_is_a_primary_link_and_stays_current_on_bot_detail(client):
+    await enroll()
+    for path, active in [("/followers", False), ("/bots", True), (f"/bots/{ALPHA}", True)]:
+        response = await client.get(path)
+        assert response.status_code == 200
+        nav = response.text.split("</nav>", 1)[0]
+        links = re.findall(r'<a href="/bots"([^>]*)>Bot reports</a>', nav)
+        assert len(links) == 2  # One visible shortcut at each breakpoint.
+        assert all(('aria-current="page"' in link) is active for link in links)
+
+
 async def test_bot_portfolio_compares_each_recipient(client):
     await enroll()
     await enroll(BETA, "Beta")
