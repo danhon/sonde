@@ -149,6 +149,42 @@ async def activity(did: str, start: datetime, end: datetime) -> list[dict]:
         return [dict(row) for row in await rows.fetchall()]
 
 
+async def history_page(did: str, kind: str, before: tuple[str, str, int] | None, limit: int):
+    """Newest first, with a stable cursor across both streams and equal timestamps."""
+    db = await store.connect()
+    after_clause = ""
+    parameters = [did, kind, kind, settings.respect_no_unauthenticated, did, kind]
+    if before is not None:
+        after_clause = "WHERE (occurred_at, direction, event_id) < (?, ?, ?)"
+        parameters.extend(before)
+    parameters.append(limit)
+    async with db.execute("SELECT last_sync_at FROM bot_accounts WHERE did = ? AND active = 1", (did,)) as result:
+        account = await result.fetchone()
+    async with db.execute(f"""
+        WITH events AS (
+            SELECT i.kind, 'received' AS direction, i.occurred_at, i.rowid AS event_id,
+                   CASE WHEN i.kind = 'like' THEN i.subject_uri ELSE i.uri END AS post_uri,
+                   NULL AS text, i.actor_did, a.handle, a.display_name, a.avatar_url
+              FROM bot_interactions i
+              JOIN bot_accounts bot ON bot.did = i.account_did AND bot.active = 1
+              LEFT JOIN bot_actors a ON a.did = i.actor_did
+              LEFT JOIN follower_state f ON f.did = i.actor_did
+             WHERE i.account_did = ? AND i.kind IN ('reply', 'mention', 'like')
+               AND (? = 'all' OR i.kind = ?) AND f.ignored_at IS NULL
+               AND (NOT ? OR COALESCE(a.labels, '') NOT LIKE '%no-unauthenticated%')
+            UNION ALL
+            SELECT p.kind, 'sent', p.published_at, p.rowid, p.uri, p.text, p.account_did, bot.handle, bot.label, NULL
+              FROM bot_posts p
+              JOIN bot_accounts bot ON bot.did = p.account_did AND bot.active = 1
+             WHERE p.account_did = ? AND p.kind = 'reply' AND ? IN ('all', 'reply')
+        )
+        SELECT * FROM events {after_clause}
+        ORDER BY occurred_at DESC, direction DESC, event_id DESC
+        LIMIT ?
+        """, parameters) as result:
+        return account["last_sync_at"] if account else None, await result.fetchall()
+
+
 async def posts(did: str, start: datetime, end: datetime) -> list[dict]:
     db = await store.connect()
     async with db.execute(

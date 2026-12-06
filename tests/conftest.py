@@ -12,6 +12,11 @@ def _configured_actor(monkeypatch):
     monkeypatch.setenv("BLUESKY_ACTOR", "danhon.com")
 
 
+@pytest.fixture(autouse=True)
+def _no_real_bot_history_token(monkeypatch):
+    monkeypatch.delenv("SONDE_BOT_HISTORY_TOKEN", raising=False)
+
+
 @pytest.fixture
 async def db(tmp_path):
     """A fresh, migrated database per test.

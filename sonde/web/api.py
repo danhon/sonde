@@ -45,7 +45,9 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from sonde.bot_accounts import DID, configured_accounts
 from sonde.config import settings
+from sonde.db import bot_analytics
 from sonde.web import apikey
 
 log = logging.getLogger("sonde.web.api")
@@ -145,6 +147,44 @@ def _decode_cursor(cursor: str, fingerprint: str) -> dict:
             "That cursor belongs to a different query. Start again without a "
             "cursor when you change any filter, order or limit.")
     return payload
+
+
+@router.get("/bot-history/{did}")
+async def bot_history(did: str, kind: str = "all", cursor: str | None = None):
+    if not DID.fullmatch(did) or not any(account.did == did for account in configured_accounts()[0]):
+        raise ApiError(404, "not_enrolled", "That account is not enrolled for bot history.")
+    if kind not in {"all", "reply", "mention", "like"}:
+        raise ApiError(400, "bad_parameter", "Choose all, reply, mention or like.")
+    fingerprint = _fingerprint(did=did, kind=kind)
+    before = None
+    if cursor is not None:
+        if len(cursor) > 512:
+            raise ApiError(400, "bad_cursor", "That cursor is not one sonde issued.")
+        state = _decode_cursor(cursor, fingerprint)
+        values = state.get("before")
+        if (not isinstance(values, list) or len(values) != 3
+                or not isinstance(values[0], str) or not values[0].isascii()
+                or not 25 <= len(values[0]) <= 32 or values[1] not in ("received", "sent")
+                or type(values[2]) is not int or not 1 <= values[2] < 2**63):
+            raise ApiError(400, "bad_cursor", "That cursor is not one sonde issued.")
+        before = tuple(values)
+    last_sync, rows = await bot_analytics.history_page(did, kind, before, DEFAULT_LIMIT + 1)
+    page = rows[:DEFAULT_LIMIT]
+    next_cursor = None
+    if len(rows) > DEFAULT_LIMIT:
+        last = page[-1]
+        next_cursor = _encode_cursor(fingerprint, before=[
+            last["occurred_at"], last["direction"], last["event_id"],
+        ])
+    return {
+        "last_sync_at": last_sync, "next_cursor": next_cursor,
+        "data": [{
+            "kind": row["kind"], "direction": row["direction"], "occurred_at": row["occurred_at"],
+            "post_uri": row["post_uri"], "text": row["text"],
+            "actor": {"did": row["actor_did"], "handle": row["handle"],
+                      "name": row["display_name"], "avatar": row["avatar_url"]},
+        } for row in page],
+    }
 
 
 # ------------------------------------------------------------- parameters

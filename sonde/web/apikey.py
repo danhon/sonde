@@ -58,6 +58,8 @@ PREFIX = "/api/v1"
 MIN_SECRET = 24
 
 READ, WRITE = "read", "write"
+BOT_HISTORY = "bot-history"
+BOT_HISTORY_PREFIX = PREFIX + "/bot-history/"
 SCOPES = frozenset({READ, WRITE})
 
 # Reads are the only thing a token without `write` may do. HEAD and OPTIONS are
@@ -124,7 +126,16 @@ def clients() -> list[tuple[str, Client]]:
     at most a few hundred bytes, and a cache keyed on the raw string would be
     the kind of cleverness that makes a token rotation not take effect.
     """
-    return _parse(os.environ.get("SONDE_API_TOKENS", ""))
+    configured = _parse(os.environ.get("SONDE_API_TOKENS", ""))
+    history = os.environ.get("SONDE_BOT_HISTORY_TOKEN", "").strip()
+    if history:
+        if len(history) < MIN_SECRET or not history.isascii() or any(ch.isspace() for ch in history):
+            log.error("ignoring an invalid bot history token")
+        elif any(history == secret for secret, _ in configured):
+            log.error("ignoring a bot history token already used by another API client")
+        else:
+            configured.append((history, Client(name=BOT_HISTORY, scopes=frozenset({BOT_HISTORY}))))
+    return configured
 
 
 def configured() -> bool:
@@ -148,8 +159,10 @@ def guards(path: str) -> bool:
     return path == PREFIX or path.startswith(PREFIX + "/")
 
 
-def needed_scope(method: str) -> str:
-    return READ if method.upper() in SAFE_METHODS else WRITE
+def needed_scope(method: str, path: str = "") -> str:
+    if method.upper() not in SAFE_METHODS:
+        return WRITE
+    return BOT_HISTORY if path.startswith(BOT_HISTORY_PREFIX) else READ
 
 
 def bearer(headers: Mapping[str, str]) -> str | None:

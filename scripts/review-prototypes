@@ -25,5 +25,5 @@ cd "$(dirname "$0")/.."
 port=${SONDE_REVIEW_PORT:-8091}
 printf 'Review the prototypes at http://127.0.0.1:%s/prototypes\n' "$port"
 DB_PATH="$review_db" WEB_HOST=127.0.0.1 WEB_PORT="$port" ENABLE_FOLLOW_WRITE=false \
-    BLUESKY_APP_PASSWORD= SONDE_API_TOKENS= SMTP_HOST= GITHUB_TOKEN= \
+    BLUESKY_APP_PASSWORD= SONDE_API_TOKENS= SONDE_BOT_HISTORY_TOKEN= SMTP_HOST= GITHUB_TOKEN= \
     uv run --no-sync sonde

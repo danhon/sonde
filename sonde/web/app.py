@@ -253,7 +253,7 @@ def create_app() -> FastAPI:
             # surface. Saying so beats 401ing a correct token forever.
             return api.error_response(
                 503, "api_disabled",
-                "The sonde API is not configured. Set SONDE_API_TOKENS.")
+                "The sonde API is not configured. Set a Sonde API token.")
 
         client = apikey.identify(request.headers)
         if client is None:
@@ -263,7 +263,7 @@ def create_app() -> FastAPI:
                 401, "unauthenticated",
                 "Send Authorization: Bearer <token>.")
 
-        scope = apikey.needed_scope(request.method)
+        scope = apikey.needed_scope(request.method, request.url.path)
         if not client.may(scope):
             log.warning("API client %r lacks the %s scope for %s %s",
                         client.name, scope, request.method, request.url.path)

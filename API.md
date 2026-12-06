@@ -30,8 +30,8 @@ SONDE_API_TOKENS=crm:<secret>:write,dashboard:<secret>
 | `secret` | At least 24 characters, no `:` and no `,`. Generate with `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | scopes | `write` grants the three write endpoints. Omit it and the token is read-only |
 
-A token is **read-only unless it says `write`**. Give the CRM a write token and
-anything else a read token; a read token that leaks cannot change anything.
+Set `SONDE_BOT_HISTORY_TOKEN` separately to grant access to the bot history
+endpoint only.
 
 An entry whose secret is under 24 characters is dropped with an error in the
 log rather than honoured — a guessable token advertises a door and then leaves a
@@ -99,6 +99,7 @@ Change any filter, order or limit and reuse the old cursor, and you get
 | `GET /resolve` | Match your contacts against sonde's |
 | `GET /circles` | The classification vocabulary |
 | `GET /changes` | The follow-event log, for incremental sync |
+| `GET /bot-history/{did}` | An enrolled bot's saved replies, mentions and likes · **bot-history** |
 | `POST /circles` | Create a circle · **write** |
 | `PUT /people/{id}/circles/{slug}` | Add to a circle · **write** |
 | `DELETE /people/{id}/circles/{slug}` | Remove from a circle · **write** |
@@ -273,6 +274,23 @@ departures inside one second and a second-granularity timestamp cannot order
 within it. `since` is a convenience for the first call, not a resume mechanism.
 
 An empty `data` with a null `next_cursor` means you are caught up.
+
+### `GET /bot-history/{did}`
+
+Authenticate with the dedicated `SONDE_BOT_HISTORY_TOKEN`. It grants access
+only to this endpoint. Other API tokens cannot read bot history.
+
+Pass an enrolled bot’s DID and optionally `kind=all|reply|mention|like`.
+Pass the returned `next_cursor` to fetch 50 older events with the same account
+and filter. A DID outside the current enrollment returns `404 not_enrolled`.
+The response also includes `last_sync_at`, which can be null before the first
+completed collection.
+
+Each item in `data` has `kind`, `direction` (received or sent),
+`occurred_at`, `post_uri`, `text` (for saved outbound replies), and an `actor`
+with `did`, `handle`, `name`, and `avatar`. For a like, `post_uri` identifies
+the liked post when known. The archive covers the activity Bluesky returned
+during collection.
 
 ### Writes
 

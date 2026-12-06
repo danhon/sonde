@@ -11,12 +11,15 @@ made about it before a client sees it.
 from __future__ import annotations
 
 import asyncio
+import json
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
 from sonde.config import settings
 from sonde.db import store
+from sonde.web.api import _encode_cursor, _fingerprint
 from sonde.web.app import create_app
 
 TOKEN = "w" * 40
@@ -487,3 +490,66 @@ def test_a_person_is_reachable_by_did_or_by_handle(client):
     by_handle = get(client, "/api/v1/people/alice.test")["data"]
     by_did = get(client, "/api/v1/people/did:plc:alice")["data"]
     assert by_handle == by_did
+
+
+def test_bot_history_scope_filters_and_pages(client, monkeypatch):
+    token = "fixture-bot-history-token-is-long"
+    did = "did:plc:fictionalbot"
+    other = "did:plc:unlistedbot"
+    actor = "did:plc:someone"
+    when = "2026-12-01T12:00:00.000000+00:00"
+    monkeypatch.setenv("SONDE_BOT_HISTORY_TOKEN", token)
+    monkeypatch.setenv("SONDE_BOT_ACCOUNTS", json.dumps([
+        {"did": did, "label": "Fixture Bot", "password_env": "SONDE_BOT_FIXTURE_APP_PASSWORD"},
+    ]))
+    with sqlite3.connect(store.data_path()) as conn:
+        conn.executemany(
+            "INSERT INTO bot_accounts (did, label, enrolled_at, last_sync_at) VALUES (?, 'Fixture', ?, ?)",
+            [(account, when, when) for account in (did, other)],
+        )
+        liked = f"at://{did}/app.bsky.feed.post/liked"
+        conn.executemany(
+            """INSERT INTO bot_interactions (account_did, kind, uri, actor_did, subject_uri, occurred_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            [(did, "like", f"at://{actor}/app.bsky.feed.like/{index}" + "x" * 1600, actor, liked, when)
+             for index in range(51)] + [
+                (did, "mention", f"at://{actor}/app.bsky.feed.post/mentioned", actor, None, when),
+                (did, "reply", f"at://{actor}/app.bsky.feed.post/replied", actor, liked, when),
+            ],
+        )
+        conn.execute(
+            """INSERT INTO bot_posts (account_did, uri, kind, text, published_at)
+               VALUES (?, ?, 'reply', 'Saved fictional reply', ?)""",
+            (did, f"at://{did}/app.bsky.feed.post/sent", when),
+        )
+
+    header = {"Authorization": "Bearer " + token}
+    path = "/api/v1/bot-history/" + did
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers=H).status_code == 403
+    with monkeypatch.context() as collision:
+        collision.setenv("SONDE_BOT_HISTORY_TOKEN", TOKEN)
+        assert client.get(path, headers=H).status_code == 403
+        assert client.get("/api/v1/people", headers=H).status_code == 200
+    assert client.get("/api/v1/people", headers=header).status_code == 403
+    assert client.post("/api/v1/circles", headers=header, json={}).status_code == 403
+    assert client.get("/api/v1/bot-history/" + other, headers=header).status_code == 404
+    result = client.get(path, headers=header, params={"kind": "like"})
+    assert result.status_code == 200, result.text
+    assert result.headers["Cache-Control"] == "private, no-store"
+    first = result.json()
+    assert set(first) == {"data", "last_sync_at", "next_cursor"}
+    assert first["last_sync_at"] == when
+    assert len(first["data"]) == 50
+    assert set(first["data"][0]) == {"kind", "direction", "occurred_at", "post_uri", "text", "actor"}
+    assert set(first["data"][0]["actor"]) == {"did", "handle", "name", "avatar"}
+    malformed = _encode_cursor(_fingerprint(did=did, kind="like"), before=["\ud800" * 30, "received", 1])
+    assert client.get(path, headers=header, params={"kind": "like", "cursor": malformed}).status_code == 400
+    assert all(row["kind"] == "like" and row["post_uri"] == liked for row in first["data"])
+    second = client.get(path, headers=header, params={"kind": "like", "cursor": first["next_cursor"]}).json()
+    assert len(second["data"]) == 1 and second["next_cursor"] is None
+    assert client.get(path, headers=header, params={"kind": "reply", "cursor": first["next_cursor"]}).status_code == 400
+    replies = client.get(path, headers=header, params={"kind": "reply"}).json()["data"]
+    assert [(row["direction"], row["text"]) for row in replies] == [
+        ("sent", "Saved fictional reply"), ("received", None),
+    ]
