@@ -205,8 +205,10 @@ async def check_menu_navigation(page, base_url, touch):
     from playwright.async_api import expect
 
     await page.goto(f"{base_url}/patterns")
-    summary = page.locator("nav [data-menu-trigger]:visible")
-    menu = summary.locator("..")
+    # Across navigation, the new stylesheet may still be loading. Target the
+    # device's control so an unstyled mobile summary cannot catch a desktop click.
+    menu = page.locator("#nav" if touch else "#nav-more")
+    summary = menu.locator("[data-menu-trigger]")
     destination = menu.get_by_role("link", name="Discover circles")
 
     async def activate(target):
