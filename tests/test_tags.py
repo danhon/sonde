@@ -1083,6 +1083,64 @@ async def test_discovery_sort_and_pagination_cover_the_whole_queue(db, client):
     assert "Candidate 00" not in last.text and "Candidate 30" in last.text
 
 
+async def test_mobile_review_advances_in_queue_order_and_wraps(db, client):
+    from tests.test_groups import add
+
+    did = "did:plc:member"
+    await add(did, is_verified=True)
+    candidates = [await seed_cluster([did], label) for label in ("Alpha", "Bravo", "Charlie")]
+    queue = "queue_order=label&queue_direction=desc"
+    path = f"/circles/discover/{candidates[1]}?accept=true&{queue}"
+    assert "Review 1 person" in client.get("/circles/discover").text
+    response = client.post(path, data={"subset": "1", "did": did, "continue_review": "true"})
+    assert response.url.path.endswith(f"/{candidates[0]}")
+    assert "Reviewing the next candidate" in response.text and "Open saved Circle" in response.text
+    assert response.url.params["created"] == "bravo"
+    assert response.url.params["queue_direction"] == "desc"
+    for current, destination in [(candidates[0], f"/{candidates[2]}"), (candidates[2], "/discover")]:
+        response = client.post(f"/circles/discover/{current}?accept=false&{queue}",
+                               data={"continue_review": "true"})
+        assert response.status_code == 200 and response.url.path.endswith(destination)
+    assert "No pending candidates remain" in response.text
+
+
+async def test_second_tab_cannot_confirm_a_selection_that_was_not_saved(db, client):
+    from tests.test_groups import add
+
+    first, second = "did:plc:first", "did:plc:second"
+    for did in (first, second):
+        await add(did, is_verified=True)
+    candidate = await seed_cluster([first, second], "Concurrent review")
+    path = f"/circles/discover/{candidate}?accept=true"
+    form = {"continue_review": "true", "subset": "1", "did": first}
+    assert client.post(path, data=form, follow_redirects=False).status_code == 303
+    response = client.post(path, data={**form, "did": second})
+    assert response.status_code == 409 and "already has a decision" in response.text
+    assert {m["did"] for m in await store.group_members("concurrent-review")} == {first}
+
+
+async def test_sort_without_scripts_preserves_members_and_name_without_deciding(db, client):
+    from tests.test_groups import add
+
+    did = "did:plc:member"
+    await add(did, is_verified=True)
+    candidate = await seed_cluster([did], "Proposed")
+    preview = await store.candidate_members(candidate)
+    form = {"sort_only": "1", "member_order": "name-asc", "subset": "1", "did": did,
+            "name": "Edited", "snapshot": preview["snapshot"], "revision": preview["candidate"]["first_seen_at"]}
+    response = client.post(f"/circles/discover/{candidate}?accept=true", data=form)
+    assert response.status_code == 200
+    assert 'value="name-asc" selected' in response.text and 'value="Edited"' in response.text
+    assert 'class="scroll-mt-40" checked' in response.text
+    assert (await store.candidate_members(candidate))["candidate"]["decided"] is None
+
+
+async def test_next_candidate_tracks_page_after_removal(db):
+    ids = [await seed_phrase(f"token {i}", f"Candidate {i:02d}") for i in range(28)]
+    await store.decide_candidate(ids[25], False)
+    assert await store.next_pending_candidate(ids[25], "label", "asc") == (ids[26], 2)
+
+
 async def test_cluster_preview_places_saved_witness_evidence_in_the_selection_row(db, client):
     from tests.test_groups import add
 

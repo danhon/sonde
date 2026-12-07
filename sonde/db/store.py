@@ -2767,11 +2767,38 @@ CANDIDATE_QUEUE_SORT = {
 }
 
 
-async def group_candidate_page(status: str, order: str, direction: str, page: int,
-                               *, per_page: int = 25) -> tuple[list[dict], int, int]:
-    clause = CANDIDATE_STATUS[status][1]
+CANDIDATE_PAGE_SIZE = 25
+
+
+def _candidate_order(order: str, direction: str, status: str) -> str:
     column = CANDIDATE_QUEUE_SORT[order]
+    if order == "updated" and status == "pending":
+        column = "COALESCE(last_seen_at, first_seen_at)"
     arrow = "ASC" if direction == "asc" else "DESC"
+    return f"{column} {arrow}, label COLLATE NOCASE, id"
+
+
+async def next_pending_candidate(reviewed: int, order: str, direction: str) -> tuple[int, int] | None:
+    """Find the successor in the current queue, wrapping after the last candidate."""
+    db = await _db()
+    ordering = _candidate_order(order, direction, "pending")
+    async with db.execute(f"""SELECT id FROM group_candidates
+            WHERE (decided IS NULL AND retired_at IS NULL) OR id = ?
+            ORDER BY {ordering}""", (reviewed,)) as cur:
+        ids = [row["id"] for row in await cur.fetchall()]
+    index = ids.index(reviewed) if reviewed in ids else 0
+    if reviewed in ids:
+        ids.pop(index)
+    if not ids:
+        return None
+    index %= len(ids)
+    return ids[index], 1 + index // CANDIDATE_PAGE_SIZE
+
+
+async def group_candidate_page(status: str, order: str, direction: str, page: int,
+                               *, per_page: int = CANDIDATE_PAGE_SIZE) -> tuple[list[dict], int, int]:
+    clause = CANDIDATE_STATUS[status][1]
+    ordering = _candidate_order(order, direction, status)
     db = await _db()
     async with db.execute(f"SELECT COUNT(*) FROM group_candidates WHERE {clause}") as cur:
         total = (await cur.fetchone())[0]
@@ -2779,7 +2806,7 @@ async def group_candidate_page(status: str, order: str, direction: str, page: in
     page = min(max(1, page), pages)
     async with db.execute(
         f"""SELECT * FROM group_candidates WHERE {clause}
-             ORDER BY {column} {arrow}, label COLLATE NOCASE, id LIMIT ? OFFSET ?""",
+             ORDER BY {ordering} LIMIT ? OFFSET ?""",
         (per_page, (page - 1) * per_page),
     ) as cur:
         return [dict(r) for r in await cur.fetchall()], page, pages
@@ -2818,10 +2845,12 @@ async def decide_candidate(candidate_id: int, accept: bool,
         ) as cur:
             row = await cur.fetchone()
         if row is None:
+            if require_preview:
+                raise CandidateDecisionError("missing")
             return None
 
         if row["decided"] is not None:
-            if row["decided"] != int(accept):
+            if require_preview or row["decided"] != int(accept):
                 raise CandidateDecisionError("already-decided")
             if not accept:
                 return None
@@ -2927,6 +2956,9 @@ async def candidate_members(candidate_id: int, *, order: str = "influence",
         async with db.execute(
             f"""SELECT a.did, a.handle, a.display_name, a.avatar_url,
                        a.description,
+                       DENSE_RANK() OVER (ORDER BY a.display_name COLLATE NOCASE) AS name_order,
+                       DENSE_RANK() OVER (ORDER BY a.handle COLLATE NOCASE) AS handle_order,
+                       ROW_NUMBER() OVER (ORDER BY a.handle COLLATE NOCASE, a.did) AS tie_order,
                        a.followers_count, a.influence_score, a.verified_status,
                        (mf.did IS NOT NULL) AS is_mutual,
                        (fs.did IS NOT NULL AND fs.is_current = 1) AS is_current
@@ -2934,7 +2966,7 @@ async def candidate_members(candidate_id: int, *, order: str = "influence",
                   LEFT JOIN my_follows mf USING (did)
                   LEFT JOIN follower_state fs USING (did)
                  WHERE a.did IN ({placeholders})
-                 ORDER BY {column} {arrow} NULLS LAST, a.handle ASC""",
+                 ORDER BY {column} {arrow} NULLS LAST, tie_order""",
             tuple(dids),
         ) as cur:
             members = [dict(r) for r in await cur.fetchall()]

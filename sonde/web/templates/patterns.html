@@ -35,4 +35,16 @@
   </div>
   <p class="mt-4 max-w-prose text-sm text-slate-600">On reports with multiple pages, column headings sort all matches and take you back to page one. Try it in <a href="/followers" class="text-red-800 underline">Followers</a> or <a href="/audience" class="text-red-800 underline">Audience segments</a>.</p>
 </section>
+<section id="membership-review" aria-labelledby="review-pattern" class="mt-6 max-w-2xl">
+  <h2 id="review-pattern" class="text-lg font-semibold">Mobile membership review</h2>
+  <p class="mt-2 text-sm text-slate-600">Try selecting people, changing the sort, and opening their evidence. This example uses fictional people.</p>
+  {% set sample = true %}{% set reviewable = true %}{% set selected_count = 0 %}{% set selection = [] %}
+  {% set order = 'influence' %}{% set direction = 'desc' %}{% set candidate = {'kind': 'phrase'} %}
+  {% set members = [
+    dict(did='sample-jo', name_order=2, handle_order=2, tie_order=2, display_name='Jo Vale', handle='jo.example', influence_score=9, followers_count=1200, description='Covers public spaces.', evidence='Bio mentions public spaces.', is_current=true),
+    dict(did='sample-ari', name_order=1, handle_order=1, tie_order=1, display_name='Ari Chen', handle='ari.example', influence_score=7, followers_count=72, description='Designs public spaces.', evidence='Bio mentions public spaces.', is_current=true),
+    dict(did='sample-mika', name_order=3, handle_order=3, tie_order=3, display_name='Mika Reed', handle='mika.example', influence_score=3, followers_count=350, description='Photographs public spaces.', evidence='Bio mentions public spaces.', is_current=true)
+  ] %}
+  {% include "_membership_review.html" %}
+</section>
 {% endblock %}

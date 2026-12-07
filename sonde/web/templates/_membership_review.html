@@ -1,0 +1,98 @@
+{% from "_sort.html" import who, bio, qs, sort_links with context %}
+<div{% if reviewable %} data-candidate-review{% endif %}>
+{% if reviewable %}
+<details class="mt-2 border-b border-slate-200" {% if notice in ['name-in-use', 'invalid-name'] %}open{% endif %}>
+  <summary class="min-h-11 cursor-pointer py-3 text-sm text-red-800">Search and sort{% if not sample %} · Edit Circle name{% endif %}</summary>
+  <div data-review-enhanced hidden>
+    <label class="block text-sm">Search members
+      <input data-review-search type="search" autocomplete="off" placeholder="Name, bio, or evidence"
+             class="block min-h-11 w-full max-w-sm border border-slate-300 px-2">
+    </label>
+  </div>
+  <label class="mt-2 block text-sm">Sort members
+      <select data-review-sort form="accept" name="member_order" class="min-h-11 border border-slate-300 px-2">
+        {% for key, label, first in [('influence','Score','desc'), ('followers','Followers','desc'), ('name','Name','asc'), ('handle','Handle','asc')] %}
+        {% for way in [first, 'asc' if first == 'desc' else 'desc'] %}
+        <option value="{{ key }}-{{ way }}" {% if order == key and direction == way %}selected{% endif %}>{{ label }} · {{ ('A–Z' if way == 'asc' else 'Z–A') if key in ['handle','name'] else ('lowest first' if way == 'asc' else 'highest first') }}</option>
+        {% endfor %}{% endfor %}
+      </select>
+  </label>
+  {% if not sample %}
+  <button data-review-apply-sort form="accept" name="sort_only" value="1" class="min-h-11 text-sm text-red-800 underline">Apply sort</button>
+  <label class="mt-2 block text-sm">Circle name
+    <input name="name" form="accept" maxlength="64" value="{{ name or candidate.label or '' }}"
+           class="min-h-11 w-56 max-w-full border border-slate-300 px-2">
+  </label>
+  {% endif %}
+  <div class="flex flex-wrap items-center gap-x-3">
+    <span data-review-enhanced hidden>
+      <label class="inline-flex min-h-11 items-center gap-2 text-sm">
+        <input type="checkbox" data-select-all form="accept">Select shown
+      </label>
+    </span>
+    <button type="button" data-review-clear data-review-enhanced hidden class="min-h-11 text-sm text-red-800 underline">Clear selection</button>
+  </div>
+</details>
+<form {% if sample %}method="dialog" data-review-sample{% else %}method="post" action="/circles/discover/{{ candidate.id }}{{ qs(queue, {'accept': 'true'}) }}"{% endif %} id="accept" data-batch
+      class="sticky top-0 z-10 flex flex-wrap items-center gap-x-3 border-b border-slate-300 bg-white py-1">
+  {% if not sample %}
+  <input type="hidden" name="subset" value="1">
+  <input type="hidden" name="continue_review" value="true">
+  <input type="hidden" name="revision" value="{{ revision }}">
+  <input type="hidden" name="snapshot" value="{{ snapshot }}">
+  {% endif %}
+  <button data-review-accept {% if sample %}type="button" data-review-enhanced hidden{% endif %} class="min-h-11 bg-slate-900 px-3 text-sm font-semibold text-white disabled:opacity-50">Create Circle<span data-review-enhanced hidden> with <span data-selection-count>{{ selected_count }}</span> <span data-review-unit>people</span></span></button>
+  <span data-review-announcement role="status" class="sr-only"></span>
+  <span data-review-match-status hidden role="status" class="text-sm text-slate-600"></span>
+</form>
+{% if sample %}<p data-review-result role="status" class="text-sm"></p>{% endif %}
+{% else %}
+{{ sort_links(dict(queue, order=order, direction=direction), [('influence', 'Score', 'desc'), ('followers', 'Followers', 'desc'), ('name', 'Name', 'asc'), ('handle', 'Handle', 'asc')]) }}
+{% endif %}
+<ul class="divide-y divide-slate-200 border-b border-slate-200">
+  {% for m in members %}
+  <li data-candidate-member data-influence="{{ m.influence_score if m.influence_score is not none else '' }}"
+      data-followers="{{ m.followers_count if m.followers_count is not none else '' }}"
+      data-name="{{ m.name_order if m.display_name is not none else '' }}" data-handle="{{ m.handle_order if m.handle is not none else '' }}"
+      data-tie-order="{{ m.tie_order }}" class="min-w-0 py-2">
+    <div class="flex min-w-0 items-start gap-2">
+    {% if reviewable %}
+    <label class="flex min-h-11 w-11 shrink-0 items-center justify-center">
+      <input type="checkbox" name="did" value="{{ m.did }}" form="accept"
+             class="scroll-mt-40" {% if m.did in selection %}checked{% endif %}
+             aria-label="Include {{ m.handle or m.did }}">
+    </label>
+    {% endif %}
+    <div class="min-w-0 flex-1">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {% if sample %}<span class="font-mono text-xs">{{ m.handle }}</span>{% else %}{{ who(m, follow=false) }}{% endif %}
+        {% if m.display_name %}<span class="break-words text-sm">{{ m.display_name }}</span>{% endif %}
+        {% if not m.is_current %}<span class="text-xs text-slate-500">Departed</span>{% endif %}
+      </div>
+      <div class="line-clamp-1">{{ bio(m) }}</div>
+      {% if m.witnesses or m.tags or m.description %}
+      <details class="text-sm text-slate-700">
+        <summary class="min-h-11 cursor-pointer break-words py-2">
+          {% if m.witnesses %}
+          {% set witness = m.witnesses[0] %}
+          @{{ witness.handle }} follows {{ witness.people }} in this candidate{% if m.witnesses|length > 1 %} · +{{ m.witnesses|length - 1 }} accounts{% endif %}
+          {% elif candidate.kind != 'cluster' %}{{ m.evidence }}
+          {% else %}No named shared account · Profile details{% endif %}
+        </summary>
+        {% if m.description %}<p class="break-words text-sm">{{ m.description | truncate(300, true, '…') }}</p>{% endif %}
+        {% if m.witnesses %}
+        <p class="mt-1 break-words text-sm">Accounts you follow that also follow this person
+          {% for w in m.witnesses %}<span class="font-semibold">@{{ w.handle }}</span> ({{ w.people }} in this candidate){{ ', ' if not loop.last else '.' }}{% endfor %}
+        </p>
+        {% endif %}
+        {% if m.tags %}<p class="mt-1 break-words text-xs text-slate-500">Circles · {{ m.tags | map(attribute='name') | join(' · ') }}</p>{% endif %}
+      </details>
+      {% elif candidate.kind == 'cluster' %}<p class="text-xs text-slate-600">No named shared account in the saved graph.</p>
+      {% else %}<p class="break-words text-sm text-slate-700">{{ m.evidence }}</p>{% endif %}
+    </div>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% if reviewable %}<p data-review-empty hidden class="mt-4 text-sm text-slate-600">No matching people.</p>{% endif %}
+</div>

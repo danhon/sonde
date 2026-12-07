@@ -1,0 +1,8 @@
+{% if notice in ['circle-created', 'candidate-rejected'] %}
+<p role="status" class="mt-2 border-l-2 border-emerald-700 pl-2 text-sm">
+  {% if notice == 'circle-created' %}Circle created. <a class="text-red-800 underline" href="/circles{{ qs({'slug': request.query_params.get('created')}) }}">Open saved Circle</a>.
+  {% else %}Candidate rejected.{% endif %}
+  {% if candidate is defined and reviewable %}Reviewing the next candidate.
+  {% elif candidates is defined and status == 'pending' and not candidates %}No pending candidates remain.{% endif %}
+</p>
+{% endif %}

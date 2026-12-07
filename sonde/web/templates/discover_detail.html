@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_sort.html" import who, bio, sort_links with context %}
+{% from "_sort.html" import qs with context %}
 {% set reviewable = candidate.decided is none and not candidate.retired_at %}
 {% set selection = selected | default([], true) %}
 {% set selected_count = members | selectattr('did', 'in', selection) | list | length %}
@@ -7,7 +7,7 @@
 {% block title %}{{ candidate.label }} — preview — sonde{% endblock %}
 {% block content %}
 <header class="border-b border-slate-300 pb-3">
-  <a href="/circles/discover{{ '?status=older' if candidate.retired_at and candidate.decided is none }}" class="text-sm text-red-800 underline">All candidates</a>
+  <a href="/circles/discover{{ qs({'status': queue.queue_status, 'order': queue.queue_order, 'direction': queue.queue_direction, 'page': queue.queue_page}) }}" class="text-sm text-red-800 underline">All candidates</a>
   <h1 class="mt-2 break-words text-xl font-semibold">{{ candidate.label }}</h1>
   <p class="mt-1 text-sm text-slate-600">
     {{ candidate.kind|capitalize }} · {{ members|length }} shown · Last found <time datetime="{{ revision }}">{{ revision[:10] }}</time>
@@ -24,7 +24,8 @@
   {% endif %}
 </header>
 
-{% if notice %}
+{% include "_review_receipt.html" %}
+{% if notice and notice not in ['circle-created', 'candidate-rejected'] %}
 <p role="alert" class="mt-4 border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900">
   {% if notice == 'name-in-use' %}A Circle already uses that name. Choose a different name to create a separate Circle.
   {% elif notice == 'invalid-name' %}Enter a Circle name containing a letter or number.
@@ -44,92 +45,14 @@
 {% endif %}
 
 {% if members %}
-<div{% if reviewable %} data-candidate-review{% endif %}>
-{{ sort_links({'order': order, 'direction': direction}, [('influence', 'Score', 'desc'), ('followers', 'Followers', 'desc'), ('name', 'Name', 'asc'), ('handle', 'Handle', 'asc')]) }}
-{% if reviewable %}
-<details class="mb-2" {% if notice in ['name-in-use', 'invalid-name'] %}open{% endif %}>
-  <summary class="min-h-11 cursor-pointer py-3 text-sm text-red-800">Edit Circle name</summary>
-  <label class="text-sm">Circle name
-    <input name="name" form="accept" maxlength="64" value="{{ name or candidate.label or '' }}"
-           class="block min-h-11 w-56 max-w-full border border-slate-300 px-2">
-  </label>
-</details>
-<div class="sticky top-0 z-10 border-y border-slate-300 bg-white/95 py-2 backdrop-blur">
-  <div data-review-enhanced hidden>
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <label for="review-search" class="sr-only">Search members</label>
-      <input id="review-search" data-review-search type="search" autocomplete="off"
-             placeholder="Search name, bio, or evidence" class="min-h-11 min-w-0 flex-1 border border-slate-300 px-2 text-sm">
-      <button type="button" data-review-clear class="min-h-11 text-sm text-red-800 underline">Clear selection</button>
-    </div>
-  </div>
-  <form method="post" action="/circles/discover/{{ candidate.id }}?accept=true" id="accept" data-batch
-        class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-    <input type="hidden" name="subset" value="1">
-    <input type="hidden" name="revision" value="{{ revision }}">
-    <input type="hidden" name="snapshot" value="{{ snapshot }}">
-    <span data-review-enhanced hidden>
-      <label class="inline-flex min-h-11 items-center gap-2 text-sm">
-        <input type="checkbox" data-select-all form="accept" {% if selected_count == members|length %}checked{% endif %}>
-        Select shown
-      </label>
-    </span>
-    <button data-review-accept class="min-h-11 bg-slate-900 px-3 text-sm font-semibold text-white disabled:opacity-50">Accept selected</button>
-    <span data-review-enhanced hidden class="text-sm text-slate-600" aria-live="polite"><span data-selection-count>{{ selected_count }}</span> selected</span>
-    <span data-review-match-status hidden role="status" class="text-sm text-slate-600"></span>
-  </form>
-</div>
-{% endif %}
-<ul class="divide-y divide-slate-200 border-b border-slate-200">
-  {% for m in members %}
-  <li data-candidate-member class="min-w-0 py-2">
-    <div class="flex min-w-0 items-start gap-2">
-    {% if reviewable %}
-    <label class="flex min-h-11 w-11 shrink-0 items-center justify-center">
-      <input type="checkbox" name="did" value="{{ m.did }}" form="accept"
-             class="scroll-mt-40" {% if m.did in selection %}checked{% endif %}
-             aria-label="Include {{ m.handle or m.did }}">
-    </label>
-    {% endif %}
-    <div class="min-w-0 flex-1">
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-        {{ who(m, follow=false) }}
-        {% if m.display_name %}<span class="break-words text-sm">{{ m.display_name }}</span>{% endif %}
-        {% if not m.is_current %}<span class="text-xs text-slate-500">Departed</span>{% endif %}
-      </div>
-      <div class="line-clamp-1">{{ bio(m) }}</div>
-      {% if m.witnesses or m.tags or m.description %}
-      <details class="text-sm text-slate-700">
-        <summary class="min-h-11 cursor-pointer break-words py-2">
-          {% if m.witnesses %}
-          {% set witness = m.witnesses[0] %}
-          @{{ witness.handle }} follows {{ witness.people }} in this candidate{% if m.witnesses|length > 1 %} · +{{ m.witnesses|length - 1 }} accounts{% endif %}
-          {% elif candidate.kind != 'cluster' %}{{ m.evidence }}
-          {% else %}Profile details{% endif %}
-        </summary>
-        {% if m.description %}<p class="break-words text-sm">{{ m.description | truncate(300, true, '…') }}</p>{% endif %}
-        {% if m.witnesses %}
-        <p class="mt-1 break-words text-sm">Accounts you follow that also follow this person
-          {% for w in m.witnesses %}<span class="font-semibold">@{{ w.handle }}</span> ({{ w.people }} in this candidate){{ ', ' if not loop.last else '.' }}{% endfor %}
-        </p>
-        {% endif %}
-        {% if m.tags %}<p class="mt-1 break-words text-xs text-slate-500">Circles · {{ m.tags | map(attribute='name') | join(' · ') }}</p>{% endif %}
-      </details>
-      {% elif candidate.kind == 'cluster' %}<p class="text-xs text-slate-600">No named shared account in the saved graph.</p>
-      {% else %}<p class="break-words text-sm text-slate-700">{{ m.evidence }}</p>{% endif %}
-    </div>
-    </div>
-  </li>
-  {% endfor %}
-</ul>
-{% if reviewable %}<p data-review-empty hidden class="mt-4 text-sm text-slate-600">No matching people.</p>{% endif %}
-</div>
+{% include "_membership_review.html" %}
 {% else %}
 <p class="mt-5 text-sm text-slate-600">This candidate matches nobody now.</p>
 {% endif %}
 
 {% if candidate.decided is none %}
-<form method="post" action="/circles/discover/{{ candidate.id }}?accept=false" class="mt-2">
+<form method="post" action="/circles/discover/{{ candidate.id }}{{ qs(queue, {'accept': 'false'}) }}" class="mt-2">
+  {% if reviewable %}<input type="hidden" name="continue_review" value="true">{% endif %}
   <input type="hidden" name="revision" value="{{ revision }}">
   <button class="min-h-11 text-sm text-slate-700 underline">Reject candidate</button>
 </form>

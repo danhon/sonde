@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_sort.html" import pagination, qs, sort_links, th with context %}
 {% set base = {'status': status, 'order': order, 'direction': direction} %}
+{% set queue = {'queue_status': status, 'queue_order': order, 'queue_direction': direction, 'queue_page': page} %}
 {% block title %}Discover circles — sonde{% endblock %}
 {% block content %}
 <header class="flex flex-wrap items-baseline gap-4 border-b border-slate-300 pb-3">
@@ -22,6 +23,7 @@
     <button class="min-h-11 bg-slate-900 px-3 text-sm font-semibold text-white">Refresh discovery</button>
   </form>
 </div>
+{% include "_review_receipt.html" %}
 {% if notice == 'refreshed' %}
 <p role="status" class="mt-3 text-sm text-slate-700">Circle discovery refreshed.</p>
 {% elif notice == 'refresh-failed' %}
@@ -51,17 +53,19 @@
       {% set date = c.decided_at or c.last_seen_at or c.first_seen_at %}
       <tr class="border-b border-slate-200 align-top">
         <td class="min-w-0 break-words py-2 pr-2">
-          <a href="/circles/discover/{{ c.id }}" class="inline-flex min-h-11 items-center font-semibold text-red-800 underline">{{ c.label }}</a>
+          <a href="/circles/discover/{{ c.id }}{{ qs(queue) }}" class="inline-flex min-h-11 items-center font-semibold text-red-800 underline"><span>{{ c.label }}{% if status == 'pending' %}<span class="block text-sm font-normal">{% if c.kind == 'cluster' %}Review {{ c.member_count }} {{ 'person' if c.member_count == 1 else 'people' }}{% else %}Review people{% endif %}</span>{% endif %}</span></a>
           <p class="text-xs text-slate-600 sm:hidden">{{ c.kind|capitalize }} · {{ date[:10] }}</p>
           {% if status == 'pending' %}
           <div class="flex flex-wrap gap-x-3">
             {% if c.kind == 'cluster' %}
-            <form method="post" action="/circles/discover/{{ c.id }}?accept=true">
+            <form method="post" action="/circles/discover/{{ c.id }}{{ qs(queue, {'accept': 'true'}) }}">
+              <input type="hidden" name="continue_review" value="true">
               <input type="hidden" name="revision" value="{{ c.last_seen_at or c.first_seen_at }}">
               <button class="min-h-11 text-sm text-red-800 underline">Accept all</button>
             </form>
             {% endif %}
-            <form method="post" action="/circles/discover/{{ c.id }}?accept=false">
+            <form method="post" action="/circles/discover/{{ c.id }}{{ qs(queue, {'accept': 'false'}) }}">
+              <input type="hidden" name="continue_review" value="true">
               <input type="hidden" name="revision" value="{{ c.last_seen_at or c.first_seen_at }}">
               <button class="min-h-11 text-sm text-slate-700 underline">Reject</button>
             </form>

@@ -361,11 +361,18 @@
     const rows = review ? boxes.map((box) => box.closest("[data-candidate-member]")) : [];
     const accept = form.querySelector("[data-review-accept]");
     const matchStatus = form.querySelector("[data-review-match-status]");
-    const shown = () => review ? boxes.filter((_, index) => !rows[index].hidden) : boxes;
+    const shown = () => review ? Array.from(review.querySelectorAll("[data-candidate-member]:not([hidden]) input[name=did]")) : boxes;
+    const unit = form.querySelector("[data-review-unit]");
+    const announcement = form.querySelector("[data-review-announcement]");
 
     function recount() {
       const selected = boxes.filter((b) => b.checked).length;
       if (count) count.textContent = selected;
+      if (unit) {
+        unit.textContent = selected === 1 ? "person" : "people";
+        const message = `${selected} ${unit.textContent} selected`;
+        if (announcement.textContent !== message) announcement.textContent = message;
+      }
       if (all) {
         const visible = shown();
         const visibleSelected = visible.filter((b) => b.checked).length;
@@ -392,6 +399,25 @@
       const search = review.querySelector("[data-review-search]");
       const empty = review.querySelector("[data-review-empty]");
       const searchable = rows.map((row) => row.textContent.toLocaleLowerCase());
+      review.querySelector("[data-review-sort]").addEventListener("change", function () {
+        const [key, direction] = this.value.split("-");
+        const ordered = rows.slice().sort((a, b) => {
+          const left = a.dataset[key], right = b.dataset[key];
+          const missing = Number(!left) - Number(!right);
+          const delta = Number(left) - Number(right);
+          return missing || (direction === "asc" ? delta : -delta) || Number(a.dataset.tieOrder) - Number(b.dataset.tieOrder);
+        });
+        const list = rows[0].parentElement;
+        ordered.forEach((row) => list.append(row));
+      });
+      const applySort = review.querySelector("[data-review-apply-sort]");
+      if (applySort) applySort.hidden = true;
+      if (form.hasAttribute("data-review-sample")) {
+        accept.addEventListener("click", () => {
+          const names = boxes.filter(box => box.checked).map(box => box.getAttribute("aria-label").replace(/^Include /, ""));
+          review.querySelector("[data-review-result]").textContent = "Sample Circle members: " + names.join(", ") + ".";
+        });
+      }
       search.addEventListener("input", function () {
         const terms = search.value.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
         rows.forEach((row, index) => { row.hidden = !terms.every((term) => searchable[index].includes(term)); });

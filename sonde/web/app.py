@@ -7,6 +7,7 @@ import logging
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlencode
 
 from fastapi import FastAPI, Form, Request
 from fastapi.exception_handlers import http_exception_handler
@@ -694,6 +695,25 @@ def create_app() -> FastAPI:
             return RedirectResponse("/circles/discover?notice=refresh-failed", status_code=303)
         return RedirectResponse("/circles/discover?notice=refreshed", status_code=303)
 
+    def review_queue(request: Request, candidate: dict | None = None) -> dict:
+        from sonde.db import store
+        from sonde.web.audience import positive_int
+
+        params = request.query_params
+        order = params.get("queue_order", "updated")
+        status = params.get("queue_status")
+        if status is None and candidate:
+            if candidate["decided"] is not None:
+                status = "accepted" if candidate["decided"] else "rejected"
+            elif candidate["retired_at"]:
+                status = "older"
+        return {
+            "queue_status": status if status in store.CANDIDATE_STATUS else "pending",
+            "queue_order": order if order in store.CANDIDATE_QUEUE_SORT else "updated",
+            "queue_direction": "asc" if params.get("queue_direction") == "asc" else "desc",
+            "queue_page": positive_int(params.get("queue_page")) or 1,
+        }
+
     @app.get("/circles/discover/{candidate_id}", response_class=HTMLResponse)
     async def preview_candidate(request: Request, candidate_id: int,
                                 order: str = "influence",
@@ -715,7 +735,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="no such candidate")
         return TEMPLATES.TemplateResponse(
             request=request, name="discover_detail.html",
-            context={**preview, "settings": settings, "notice": notice},
+            context={**preview, "settings": settings, "notice": notice, "queue": review_queue(request, preview["candidate"])},
         )
 
     @app.post("/circles/discover/{candidate_id}")
@@ -723,7 +743,9 @@ def create_app() -> FastAPI:
                      accept: bool = False,
                      did: list[str] = Form([]),
                      subset: str = Form(""), name: str = Form(""),
-                     revision: str = Form(""), snapshot: str = Form("")):
+                     revision: str = Form(""), snapshot: str = Form(""),
+                     continue_review: bool = Form(False), sort_only: bool = Form(False),
+                     member_order: str = Form("")):
         """Accept or reject. `subset` marks a decision made on the preview page.
 
         Without that marker an empty `did` list is simply the list page's
@@ -731,23 +753,50 @@ def create_app() -> FastAPI:
         means the operator ticked nothing — a misclick, not a request for an
         empty group — so it goes back rather than creating one.
         """
+        from fastapi import HTTPException
         from sonde.db import store
 
+        queue = review_queue(request)
+        if sort_only:
+            key, _, way = member_order.partition("-")
+            preview = await store.candidate_members(candidate_id,
+                order=key if key in store.CANDIDATE_SORTABLE else "influence",
+                direction="asc" if way == "asc" else "desc")
+            if preview is None:
+                raise HTTPException(status_code=404, detail="no such candidate")
+            candidate = preview["candidate"]
+            changed = snapshot != preview["snapshot"] or revision != (candidate["last_seen_at"] or candidate["first_seen_at"])
+            return TEMPLATES.TemplateResponse(
+                request=request, name="discover_detail.html", status_code=409 if changed else 200,
+                context={**preview, "settings": settings, "queue": queue, "name": name,
+                         "selected": set(did), "notice": "members-changed" if changed else None},
+            )
         if accept and subset and not did:
-            return RedirectResponse(f"/circles/discover/{candidate_id}?notice=nobody", status_code=303)
+            return RedirectResponse(f"/circles/discover/{candidate_id}?{urlencode(queue)}&notice=nobody", status_code=303)
         try:
             slug = await store.decide_candidate(candidate_id, accept, dids=did if subset else None,
                                                 name=name, revision=revision, snapshot=snapshot, require_preview=True)
         except store.CandidateDecisionError as error:
             preview = await store.candidate_members(candidate_id)
+            if preview is None:
+                raise HTTPException(status_code=404, detail="no such candidate")
             selected = set(did)
             if accept and not subset and str(error) == "name-in-use":
                 selected = {member["did"] for member in preview["members"]}
             return TEMPLATES.TemplateResponse(
                 request=request, name="discover_detail.html", status_code=409,
                 context={**preview, "settings": settings, "notice": str(error),
-                         "name": name, "selected": selected},
+                         "name": name, "selected": selected, "queue": queue},
             )
+        if continue_review:
+            receipt = {"notice": "circle-created", "created": slug} if slug else {"notice": "candidate-rejected"}
+            following = await store.next_pending_candidate(candidate_id, queue["queue_order"], queue["queue_direction"])
+            if following:
+                next_id, queue["queue_page"] = following
+                params = {**queue, "queue_status": "pending", **receipt}
+                return RedirectResponse(f"/circles/discover/{next_id}?{urlencode(params)}", status_code=303)
+            params = {"order": queue["queue_order"], "direction": queue["queue_direction"], **receipt}
+            return RedirectResponse(f"/circles/discover?{urlencode(params)}", status_code=303)
         return RedirectResponse(
             f"/circles?slug={slug}" if slug else "/circles/discover", status_code=303
         )
