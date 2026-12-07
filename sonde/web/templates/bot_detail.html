@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_bot_analytics.html" import pagination, status %}
+{% from "_sort.html" import local_th, sort_value with context %}
 {% block title %}{{ account.label }} · Bot analytics — sonde{% endblock %}
 {% block content %}
 <a href="/bots" class="font-mono text-xs text-red-800 hover:underline">← Bot analytics</a>
@@ -39,52 +40,54 @@
   <h2 id="inbound" class="border-b border-slate-300 pb-2 font-mono text-xs font-semibold uppercase tracking-widest text-red-800">
     Daily inbound activity
   </h2>
-  <div class="relative mt-3 overflow-x-auto">
-    <table class="w-full bg-white text-center text-xs">
-      <thead>
-        <tr class="border-b border-slate-300 font-mono text-slate-600">
-          <th scope="col" class="px-2 py-2 text-left">Pacific day</th>
-          {% for d in days %}
-          <th scope="col" class="whitespace-nowrap px-2 py-2">
-            <a href="{{ link('captured-events', day=d, kind=none, post=none) }}"
-               class="py-2 hover:text-red-800 {% if day == d %}text-red-800 underline{% endif %}"
-               {% if day == d %}aria-current="date"{% endif %}>
-              <time datetime="{{ d }}">{{ d.month }}/{{ d.day }}</time>
-            </a>
-          </th>
+  <div class="relative mt-3 max-h-80 overflow-auto focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-800"
+       tabindex="0" role="region" aria-labelledby="inbound">
+    <table data-sort-table class="w-full bg-white text-xs">
+      <caption class="sr-only">Daily inbound activity and collection coverage</caption>
+      <thead class="sticky top-0 z-10 bg-slate-100">
+        <tr class="border-b border-slate-300">
+          {{ local_th('Pacific day', 'date', initial='descending') }}
+          {% for k, label in kinds.items() %}
+          {% call local_th(label, 'number', 'right') %}
+            <a href="{{ link('captured-events', kind=k, post=none) }}"
+               class="block pb-1 font-normal normal-case tracking-normal text-red-800 underline"
+               aria-label="View captured {{ label|lower }}">Events</a>
+          {% endcall %}
+          {% endfor %}
+          {% for label in streams.values() %}
+          {{ local_th(label) }}
           {% endfor %}
         </tr>
       </thead>
       <tbody>
-        {% for k, label in kinds.items() %}
-        {% set peak = series[k]|max %}
-        <tr class="border-b border-slate-200">
-          <th scope="row" class="whitespace-nowrap px-2 text-left">
-            <a href="{{ link('captured-events', kind=k, post=none) }}" class="py-2 text-red-800 hover:underline">{{ label }}</a>
+        {% for d in days | reverse %}
+        {% set index = loop.revindex0 %}
+        {% set coverage = daily_coverage.interactions[index] %}
+        <tr class="border-b border-slate-200 {% if day == d %}bg-red-50{% endif %}">
+          <th scope="row" {{ sort_value(d) }} class="whitespace-nowrap py-2 pr-3 text-left font-mono">
+            <a href="{{ link('captured-events', day=d, kind=none, post=none) }}"
+               class="inline-flex min-h-[36px] items-center px-2 hover:text-red-800 {% if day == d %}text-red-800 underline{% endif %}"
+               {% if day == d %}aria-current="date"{% endif %}>
+              <time datetime="{{ d }}">{{ d.month }}/{{ d.day }}</time>
+            </a>
           </th>
-          {% for value in series[k] %}
-          {% set index = loop.index0 %}
-          {% set date = days[index] %}
-          {% set state = daily_coverage.interactions[index] %}
-          <td class="{% if day == date %}bg-red-50{% endif %}">
-            <a href="{{ link('captured-events', day=date, kind=k, post=none) }}"
-               class="flex min-h-[36px] flex-col items-center justify-end px-2 py-1 font-mono tabular-nums hover:text-red-800 hover:underline"
-               aria-label="{{ date.isoformat() }}, {{ value if value or state == 'Covered' else 'no recorded' }} {{ label|lower }}, {{ state|lower }} coverage">
+          {% for k, label in kinds.items() %}
+          {% set value = series[k][index] %}
+          <td {{ sort_value(value if value or coverage == 'Covered' else none) }} class="pr-3 text-right">
+            <a href="{{ link('captured-events', day=d, kind=k, post=none) }}"
+               class="inline-flex min-h-[36px] items-center gap-2 px-2 py-1 font-mono tabular-nums hover:text-red-800 hover:underline"
+               aria-label="{{ d.isoformat() }}, {{ value if value or coverage == 'Covered' else 'no recorded' }} {{ label|lower }}, {{ coverage|lower }} coverage">
               {% if value %}
-              <span aria-hidden="true" class="block w-2 bg-red-800" style="height:{{ 2 + (value * 20 / peak)|round|int }}px"></span>
+              <span aria-hidden="true" class="block h-1.5 bg-red-800" style="width:{{ 2 + (value * 24 / (series[k]|max))|round|int }}px"></span>
               {% endif %}
-              {{ value if value or state == 'Covered' else '—' }}
+              {{ value if value or coverage == 'Covered' else '—' }}
             </a>
           </td>
           {% endfor %}
-        </tr>
-        {% endfor %}
-        {% for stream, label in streams.items() %}
-        <tr class="border-b border-slate-200">
-          <th scope="row" class="whitespace-nowrap px-2 py-2 text-left text-slate-600">{{ label }}</th>
-          {% for state in daily_coverage[stream] %}
-          <td class="py-2 font-mono {% if state == 'Covered' %}bg-emerald-50 text-emerald-700{% elif state == 'Partial' %}bg-slate-100 text-slate-600{% else %}text-slate-500{% endif %}">
-            <span title="{{ days[loop.index0] }} · {{ state }}">
+          {% for stream in streams %}
+          {% set state = daily_coverage[stream][index] %}
+          <td {{ sort_value(state) }} class="py-2 pr-3 text-center font-mono {% if state == 'Covered' %}bg-emerald-50 text-emerald-700{% elif state == 'Partial' %}bg-slate-100 text-slate-600{% else %}text-slate-500{% endif %}">
+            <span title="{{ d }} · {{ state }}">
               <span class="sr-only">{{ state }}</span>
               <span aria-hidden="true">{{ {'Covered': '✓', 'Partial': '◐', 'Unknown': '—'}[state] }}</span>
             </span>

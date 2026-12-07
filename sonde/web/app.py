@@ -521,6 +521,7 @@ def create_app() -> FastAPI:
 
         per_page = 100
         page_num = max(_as_int(page) or 1, 1)
+        order = order if order in store.REL_SORTABLE else "relationship"
         direction = "asc" if direction == "asc" else "desc"
         return TEMPLATES.TemplateResponse(
             request=request, name="relationships.html",
@@ -543,6 +544,8 @@ def create_app() -> FastAPI:
         """One kind at a time. A like and a reply do not belong in one ranking."""
         from sonde.db import store
 
+        order = order if order in store.IX_SORTABLE else "count"
+        sort = "asc" if sort == "asc" else "desc"
         return TEMPLATES.TemplateResponse(
             request=request, name="interactions.html",
             context={
@@ -567,6 +570,7 @@ def create_app() -> FastAPI:
     ) -> HTMLResponse:
         from sonde.db import store
 
+        order = order if order in store.ORG_SORTABLE else "members"
         direction = "asc" if direction == "asc" else "desc"
         return TEMPLATES.TemplateResponse(
             request=request, name="institutions.html",
@@ -1001,6 +1005,12 @@ def create_app() -> FastAPI:
                 break
         return RedirectResponse("/ignored", status_code=303)
 
+    @app.get("/patterns", response_class=HTMLResponse)
+    async def interface_patterns(request: Request) -> HTMLResponse:
+        return TEMPLATES.TemplateResponse(
+            request=request, name="patterns.html", context={"settings": settings},
+        )
+
     @app.get("/settings", response_class=HTMLResponse)
     async def settings_page(request: Request) -> HTMLResponse:
         from sonde.db import store
@@ -1179,6 +1189,7 @@ def create_app() -> FastAPI:
         per_page = 100
         page_num = max(_as_int(page) or 1, 1)
         floor = _as_int(min_followers)
+        order = order if order in store.SORTABLE else "influence"
         direction = "asc" if direction == "asc" else "desc"
 
         from sonde import charts

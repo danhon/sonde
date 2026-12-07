@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_sort.html" import who with context %}
+{% from "_sort.html" import local_th, sort_value, who with context %}
 {% block title %}Hidden — sonde{% endblock %}
 {% block content %}
 
@@ -27,13 +27,15 @@
     one can be switched off on its own.
   </p>
   <div class="mt-3 overflow-x-auto">
-    <table class="w-full text-sm">
+    <table data-sort-table class="w-full text-sm">
+      <caption class="sr-only">Moderation lists</caption>
       <thead>
-        <tr class="border-b border-slate-200 text-left font-mono text-[10px] uppercase tracking-widest text-slate-500">
-          <th class="py-2 pr-4">List</th><th class="py-2 pr-4">Curator</th>
-          <th class="py-2 pr-4 text-right">Members</th>
-          <th class="py-2 pr-4 text-right">Your followers</th>
-          <th class="py-2 pr-4">Applied</th>
+        <tr class="border-b border-slate-300">
+          {{ local_th('List') }}
+          {{ local_th('Curator') }}
+          {{ local_th('Members', 'number', 'right') }}
+          {{ local_th('Your followers', 'number', 'right', initial='descending') }}
+          {{ local_th('Applied') }}
         </tr>
       </thead>
       <tbody>
@@ -41,14 +43,14 @@
         <tr class="border-b border-slate-100 {% if not l.enabled %}opacity-50{% endif %}">
           <td class="py-2 pr-4">{{ l.name }}</td>
           <td class="py-2 pr-4 font-mono text-xs text-slate-500">{{ l.curator }}</td>
-          <td class="py-2 pr-4 text-right font-mono tabular-nums text-slate-500">
+          <td {{ sort_value(l.member_count or 0) }} class="py-2 pr-4 text-right font-mono tabular-nums text-slate-500">
             {{ "{:,}".format(l.member_count or 0) }}
           </td>
-          <td class="py-2 pr-4 text-right font-mono tabular-nums
+          <td {{ sort_value(l.matched) }} class="py-2 pr-4 text-right font-mono tabular-nums
                      {% if l.matched %}text-red-800{% else %}text-slate-400{% endif %}">
             {{ l.matched }}
           </td>
-          <td class="py-2 pr-4">
+          <td {{ sort_value('On' if l.enabled else 'Off') }} class="py-2 pr-4">
             <form method="post" action="/settings/lists/{{ l.uri.rsplit('/', 1)[-1] }}?enabled={{ 'false' if l.enabled else 'true' }}">
               <button type="submit" class="font-mono text-xs {% if l.enabled %}text-emerald-700{% else %}text-slate-400{% endif %} hover:underline">
                 {{ "on" if l.enabled else "off" }}
@@ -71,25 +73,28 @@
   <p class="mt-4 text-sm text-slate-500">Nothing is hidden.</p>
   {% else %}
   <div class="overflow-x-auto">
-    <table class="mt-3 w-full text-sm">
+    <table data-sort-table class="mt-3 w-full text-sm">
+      <caption class="sr-only">Hidden people</caption>
       <thead>
-        <tr class="border-b border-slate-200 text-left font-mono text-[10px] uppercase tracking-widest text-slate-500">
-          <th class="py-2 pr-4">Handle</th><th class="py-2 pr-4">Name</th>
-          <th class="py-2 pr-4 text-right">Followers</th>
-          <th class="py-2 pr-4">Hidden since</th><th class="py-2 pr-4"></th>
+        <tr class="border-b border-slate-300">
+          {{ local_th('Handle') }}
+          {{ local_th('Name') }}
+          {{ local_th('Followers', 'number', 'right') }}
+          {{ local_th('Hidden since', 'date', initial='descending') }}
+          <th scope="col"><span class="sr-only">Actions</span></th>
         </tr>
       </thead>
       <tbody>
         {% for r in rows %}
         <tr class="border-b border-slate-100">
-          <td class="py-2 pr-4">
+          <td {{ sort_value(r.handle or r.did) }} class="py-2 pr-4">
             {{ who(r) }}
           </td>
           <td class="py-2 pr-4">{{ r.display_name or "" }}</td>
-          <td class="py-2 pr-4 text-right font-mono tabular-nums text-slate-500">
+          <td {{ sort_value(r.followers_count) }} class="py-2 pr-4 text-right font-mono tabular-nums text-slate-500">
             {% if r.followers_count is not none %}{{ "{:,}".format(r.followers_count) }}{% else %}—{% endif %}
           </td>
-          <td class="py-2 pr-4 font-mono text-xs text-slate-400">{{ (r.ignored_at or "")[:10] }}</td>
+          <td {{ sort_value(r.ignored_at) }} class="py-2 pr-4 font-mono text-xs text-slate-400">{{ (r.ignored_at or "")[:10] }}</td>
           <td class="py-2 pr-4 text-right">
             <form method="post" action="/followers/{{ r.did }}/ignore?restore=true">
               <button type="submit" class="font-mono text-xs text-red-800 hover:underline">restore</button>

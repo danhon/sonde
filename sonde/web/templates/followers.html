@@ -1,40 +1,11 @@
 {% extends "base.html" %}
-{% from "_sort.html" import who, since with context %}
+{% from "_sort.html" import local_th, qs, sort_value, th, who, since with context %}
 {% from "_tags.html" import batch_bar, tag_options with context %}
 {% from "_charts.html" import frame, column_chart with context %}
 {% block title %}Followers — sonde{% endblock %}
 
-{#- Build a query string carrying the current filters, so sorting and paging
-    never silently drop them. -#}
-{% macro qs(overrides={}) -%}
-  {%- set params = {'order': order, 'direction': direction, 'page': page} -%}
-  {%- set _ = params.update(filters) -%}
-  {%- set _ = params.update(overrides) -%}
-  {%- set parts = [] -%}
-  {%- for key, value in params.items() -%}
-    {%- if value not in (None, '', False) -%}
-      {%- set _ = parts.append(key ~ '=' ~ (value | string | urlencode)) -%}
-    {%- endif -%}
-  {%- endfor -%}
-  ?{{ parts | join('&') }}
-{%- endmacro %}
-
-{#- A sortable column header. Clicking the active column flips direction. -#}
-{% macro th(key, label, align='left') -%}
-  {%- set active = (order == key) -%}
-  {%- set flip = 'asc' if (active and direction == 'desc') else 'desc' -%}
-  <th class="py-2 pr-4 {{ 'text-right' if align == 'right' else 'text-left' }} font-mono text-[10px] uppercase tracking-widest
-             {% if active %}text-red-800{% else %}text-slate-500{% endif %}">
-    <a href="{{ qs({'order': key, 'direction': flip, 'page': 1}) }}"
-       class="inline-flex items-center gap-1 hover:text-red-800"
-       {% if active %}aria-sort="{{ 'ascending' if direction == 'asc' else 'descending' }}"{% endif %}>
-      {{ label }}
-      <span aria-hidden="true" class="{% if not active %}opacity-0{% endif %}">
-        {{ '↑' if direction == 'asc' else '↓' }}
-      </span>
-    </a>
-  </th>
-{%- endmacro %}
+{% set base = {'order': order, 'direction': direction, 'page': page} %}
+{% set _ = base.update(filters) %}
 
 {% block content %}
 
@@ -95,18 +66,19 @@
 {% else %}
 <div class="mt-6 overflow-x-auto">
   <table class="w-full text-sm">
+    <caption class="sr-only">Followers</caption>
     <thead>
       <tr class="border-b border-slate-300 text-left">
-        <th class="w-8 py-2 pr-2">
+        <th scope="col" class="w-8 py-2 pr-2">
           <input type="checkbox" data-select-all form="batch"
                  aria-label="select all on this page">
         </th>
-        {{ th('handle', 'Handle') }}
-        {{ th('name', 'Name') }}
-        {{ th('followers', 'Followers', 'right') }}
-        {{ th('follows', 'Follows', 'right') }}
-        {{ th('influence', 'Score', 'right') }}
-        {{ th('since', 'Since') }}
+        {{ th(base, 'handle', 'Handle', first_direction='asc') }}
+        {{ th(base, 'name', 'Name', first_direction='asc') }}
+        {{ th(base, 'followers', 'Followers', 'right') }}
+        {{ th(base, 'follows', 'Follows', 'right') }}
+        {{ th(base, 'influence', 'Score', 'right') }}
+        {{ th(base, 'since', 'Since') }}
       </tr>
     </thead>
     <tbody>
@@ -139,9 +111,9 @@
 {{ tag_options(all_tags) }}
 
 <div class="mt-6 flex items-baseline gap-4 font-mono text-xs">
-  {% if page > 1 %}<a class="text-red-800 hover:underline" href="{{ qs({'page': page - 1}) }}">← previous</a>{% endif %}
+  {% if page > 1 %}<a class="text-red-800 hover:underline" href="{{ qs(base, {'page': page - 1}) }}">← previous</a>{% endif %}
   <span class="text-slate-400">page {{ page }}</span>
-  {% if rows|length == 100 %}<a class="text-red-800 hover:underline" href="{{ qs({'page': page + 1}) }}">next →</a>{% endif %}
+  {% if rows|length == 100 %}<a class="text-red-800 hover:underline" href="{{ qs(base, {'page': page + 1}) }}">next →</a>{% endif %}
 </div>
 {% endif %}
 
@@ -159,13 +131,20 @@
       table
     </summary>
     <div class="mt-2 overflow-x-auto">
-      <table class="w-full max-w-md text-xs">
+      <table data-sort-table class="w-full max-w-md text-xs">
+        <caption class="sr-only">Top 12 account creation cohorts</caption>
+        <thead>
+          <tr class="border-b border-slate-300">
+            {{ local_th('Month', 'date') }}
+            {{ local_th('Accounts', 'number', 'right', 'descending') }}
+          </tr>
+        </thead>
         <tbody>
           {% for r in cohorts | sort(attribute='n', reverse=true) %}
           {% if loop.index <= 12 %}
           <tr class="border-b border-slate-100">
-            <td class="py-1 pr-4 font-mono text-slate-500">{{ r.month }}</td>
-            <td class="py-1 pr-4 text-right font-mono tabular-nums">{{ "{:,}".format(r.n) }}</td>
+            <td {{ sort_value(r.month ~ '-01') }} class="py-1 pr-4 font-mono text-slate-500">{{ r.month }}</td>
+            <td {{ sort_value(r.n) }} class="py-1 pr-4 text-right font-mono tabular-nums">{{ "{:,}".format(r.n) }}</td>
           </tr>
           {% endif %}
           {% endfor %}

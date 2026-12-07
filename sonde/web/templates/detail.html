@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_sort.html" import since, who with context %}
+{% from "_sort.html" import local_th, sort_value, since, who with context %}
 {% from "_tags.html" import circle_toggles, tag_input, tag_options with context %}
 {% block title %}{{ p.handle }} — sonde{% endblock %}
 {% block content %}
@@ -66,18 +66,27 @@
     Score breakdown
   </h2>
   <div class="overflow-x-auto">
-    <table class="mt-3 w-full text-xs">
+    <table data-sort-table class="mt-3 w-full text-xs">
+      <caption class="sr-only">Score breakdown</caption>
+      <thead>
+        <tr class="border-b border-slate-300">
+          {{ local_th('Component') }}
+          {{ local_th('Signal strength', 'number', 'right') }}
+          {{ local_th('Points', 'number', 'right') }}
+          {{ local_th('Evidence') }}
+        </tr>
+      </thead>
       <tbody>
         {% for c in p.components %}
         <tr class="{% if not c.available %}opacity-40{% endif %}">
           <td class="w-36 py-1.5 font-mono uppercase tracking-wider text-slate-500">{{ c.key.replace('_',' ') }}</td>
-          <td class="w-28 py-1.5">
+          <td {{ sort_value(c.value if c.available else none) }} class="w-28 py-1.5">
             <span class="block h-1.5 w-full bg-slate-200">
               <span class="block h-full bg-red-800" style="width: {{ (c.value * 100)|round }}%"></span>
             </span>
           </td>
-          <td class="w-20 py-1.5 text-right font-mono tabular-nums">{{ c.points }}<span class="text-slate-400">/{{ c.weight }}</span></td>
-          <td class="py-1.5 pl-4 text-slate-600">{{ c.detail }}<span class="text-slate-400"> · {{ c.source }}</span></td>
+          <td {{ sort_value(c.points if c.available else none) }} class="w-20 py-1.5 text-right font-mono tabular-nums">{{ c.points }}<span class="text-slate-400">/{{ c.weight }}</span></td>
+          <td {{ sort_value(c.detail) }} class="py-1.5 pl-4 text-slate-600">{{ c.detail }}<span class="text-slate-400"> · {{ c.source }}</span></td>
         </tr>
         {% endfor %}
       </tbody>
@@ -92,16 +101,25 @@
     Verification records
   </h2>
   <div class="overflow-x-auto">
-    <table class="mt-3 w-full text-sm">
+    <table data-sort-table class="mt-3 w-full text-sm">
+      <caption class="sr-only">Verification records</caption>
+      <thead>
+        <tr class="border-b border-slate-300">
+          {{ local_th('Issuer') }}
+          {{ local_th('Name') }}
+          {{ local_th('Issued', 'date') }}
+          {{ local_th('Status') }}
+        </tr>
+      </thead>
       <tbody>
         {% for v in p.verification_records %}
         <tr class="border-b border-slate-100">
-          <td class="py-2 pr-4">
+          <td {{ sort_value(v.issuerHandle or v.issuer) }} class="py-2 pr-4">
             <a class="font-mono text-xs text-red-800 hover:underline"
                href="/verified">{{ v.issuerHandle or v.issuer }}</a>
           </td>
           <td class="py-2 pr-4 text-slate-600">{{ v.issuerDisplayName or "" }}</td>
-          <td class="py-2 pr-4 font-mono text-xs text-slate-500">{{ (v.createdAt or "")[:10] }}</td>
+          <td {{ sort_value(v.createdAt) }} class="py-2 pr-4 font-mono text-xs text-slate-500">{{ (v.createdAt or "")[:10] }}</td>
           <td class="py-2 font-mono text-xs {% if v.isValid %}text-emerald-700{% else %}text-red-700{% endif %}">
             {{ "valid" if v.isValid else "invalid" }}
           </td>
@@ -158,11 +176,19 @@
 
   {% if p.events %}
   <div class="overflow-x-auto">
-    <table class="mt-3 w-full text-sm">
+    <table data-sort-table class="mt-3 w-full text-sm">
+      <caption class="sr-only">Follower history</caption>
+      <thead>
+        <tr class="border-b border-slate-300">
+          {{ local_th('When', 'date', initial='descending') }}
+          {{ local_th('Event') }}
+          {{ local_th('Detail') }}
+        </tr>
+      </thead>
       <tbody>
         {% for e in p.events %}
         <tr class="border-b border-slate-100">
-          <td class="w-40 py-2 font-mono text-xs text-slate-500">{{ e.detected_at[:16].replace("T"," ") }}</td>
+          <td {{ sort_value(e.detected_at) }} class="w-40 py-2 font-mono text-xs text-slate-500">{{ e.detected_at[:16].replace("T"," ") }}</td>
           <td class="w-32 py-2 font-mono text-xs">{{ e.event }}</td>
           <td class="py-2 text-xs text-slate-600">{{ e.detail or e.reason or "" }}</td>
         </tr>
@@ -486,23 +512,26 @@
       constantly and they never answer" from the reverse. -#}
   {% if p.breakdown %}
   <div class="mt-4 overflow-x-auto">
-    <table class="w-full max-w-lg text-sm">
+    <table data-sort-table class="w-full max-w-lg text-sm">
+      <caption class="sr-only">Interactions by kind</caption>
       <thead>
-        <tr class="border-b border-slate-200 text-left font-mono text-[10px] uppercase tracking-widest text-slate-500">
-          <th class="py-1 pr-4"></th><th class="py-1 pr-4 text-right">To you</th>
-          <th class="py-1 pr-4 text-right">From you</th><th class="py-1 pr-4">Last</th>
+        <tr class="border-b border-slate-300">
+          {{ local_th('Kind') }}
+          {{ local_th('To you', 'number', 'right') }}
+          {{ local_th('From you', 'number', 'right') }}
+          {{ local_th('Last', 'date') }}
         </tr>
       </thead>
       <tbody>
         {% for kind, counts in p.breakdown.items() %}
         {% if counts.inbound or counts.outbound %}
         <tr class="border-b border-slate-100">
-          <td class="py-1 pr-4 font-mono text-[10px] uppercase tracking-wider text-slate-500">
+          <td {{ sort_value(kind) }} class="py-1 pr-4 font-mono text-[10px] uppercase tracking-wider text-slate-500">
             <a href="/interactions?kind={{ kind }}" class="hover:text-red-800">{{ kind }}</a>
           </td>
-          <td class="py-1 pr-4 text-right font-mono tabular-nums">{{ counts.inbound }}</td>
-          <td class="py-1 pr-4 text-right font-mono tabular-nums text-slate-500">{{ counts.outbound }}</td>
-          <td class="py-1 pr-4 font-mono text-xs text-slate-400">{{ (counts.last_at or "")[:10] }}</td>
+          <td {{ sort_value(counts.inbound) }} class="py-1 pr-4 text-right font-mono tabular-nums">{{ counts.inbound }}</td>
+          <td {{ sort_value(counts.outbound) }} class="py-1 pr-4 text-right font-mono tabular-nums text-slate-500">{{ counts.outbound }}</td>
+          <td {{ sort_value(counts.last_at) }} class="py-1 pr-4 font-mono text-xs text-slate-400">{{ (counts.last_at or "")[:10] }}</td>
         </tr>
         {% endif %}
         {% endfor %}
@@ -513,12 +542,20 @@
 
   {% if p.interactions %}
   <div class="overflow-x-auto">
-    <table class="mt-3 w-full text-sm">
+    <table data-sort-table class="mt-3 w-full text-sm">
+      <caption class="sr-only">Latest 10 interactions</caption>
+      <thead>
+        <tr class="border-b border-slate-300">
+          {{ local_th('When', 'date', 'left', 'descending') }}
+          {{ local_th('Direction') }}
+          {{ local_th('Kind') }}
+        </tr>
+      </thead>
       <tbody>
         {% for i in p.interactions[:10] %}
         <tr class="border-b border-slate-100">
-          <td class="w-40 py-1.5 font-mono text-xs text-slate-500">{{ i.occurred_at[:16].replace("T"," ") }}</td>
-          <td class="w-24 py-1.5 font-mono text-[10px] uppercase tracking-wider
+          <td {{ sort_value(i.occurred_at) }} class="w-40 py-1.5 font-mono text-xs text-slate-500">{{ i.occurred_at[:16].replace("T"," ") }}</td>
+          <td {{ sort_value(i.direction) }} class="w-24 py-1.5 font-mono text-[10px] uppercase tracking-wider
                      {% if i.direction == 'outbound' %}text-emerald-700{% else %}text-slate-600{% endif %}">
             {{ 'me →' if i.direction == 'outbound' else '→ me' }}
           </td>

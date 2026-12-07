@@ -1,18 +1,19 @@
 # Sonde pattern library
 
-Use these production templates as the source for components. Follow the [interface style guide](style-guide.md) when composing a page.
+Use these production templates as the source for components. Follow the [interface style guide](style-guide.md) when composing a page. For a working example, open **Settings → Pattern library** in Sonde.
 
 | Pattern | Use | Source |
 |---|---|---|
 | App shell | Navigation, page width, live activity | [base.html](../sonde/web/templates/base.html) |
-| Sortable table headers | Use the `th` macro for every data column. Its query helper retains filters and resets the page. The route chooses a sort from an allowlist and sorts before limiting rows. | [_sort.html](../sonde/web/templates/_sort.html) · [Discover](../sonde/web/templates/discover.html) · [Discovery query](../sonde/db/store.py) |
+| Sortable paginated table | Use `th` and a base query with current filters, sort and page. Apply the sort before selecting a page. | [_sort.html](../sonde/web/templates/_sort.html) · [Discover](../sonde/web/templates/discover.html) · [Discovery query](../sonde/db/store.py) |
+| Sortable report table | Use `local_th` when the displayed rows are the entire report or an explicitly scoped sample. Use raw values for formatted cells. With scripts disabled, the table keeps its default order and headings. | [Working sample](../sonde/web/templates/patterns.html) · [Bot report](../sonde/web/templates/bot_detail.html) · [Table sort](../sonde/web/static/table-sort.js) |
 | Pagination | Use the `pagination` macro with the same filter and sort state as the table. It provides Previous and Next links and a page count. | [_sort.html](../sonde/web/templates/_sort.html) · [Discover](../sonde/web/templates/discover.html) |
 | Review list | Put the selection, person, and evidence together. Use `sort_links` for ordering. Keep the submit action and total selected count visible while scrolling. If the list is searchable, distinguish selections outside the results and scope bulk selection to the people shown. | [Candidate review](../sonde/web/templates/discover_detail.html) · [_sort.html](../sonde/web/templates/_sort.html) |
 | Person summary | Use `who` for the handle, avatar, and verified or mutual markers. Use `bio` when a bio helps someone decide. Import the macros `with context` to retain settings. | [_sort.html](../sonde/web/templates/_sort.html) |
 | Forms and batch selection | Associate external row checkboxes with the form via the HTML `form` attribute. Keep each row action in its own form so the generated HTML stays valid. | [_tags.html](../sonde/web/templates/_tags.html) · [Candidate review](../sonde/web/templates/discover_detail.html) |
 | Evidence and coverage | Put explanations beside the count or decision. Use links from aggregates to the people or records behind them. | [Candidate review](../sonde/web/templates/discover_detail.html) · [Reputation](../sonde/web/templates/reputation.html) |
 
-## Sortable table example
+## Sort a paginated table
 
 ```jinja
 {% from "_sort.html" import pagination, th with context %}
@@ -33,4 +34,31 @@ Use these production templates as the source for components. Follow the [interfa
 {{ pagination(base, page, pages, 'People pages') }}
 ```
 
-When a page contains two sortable tables, give the second one its own query keys using `order_key` and `direction_key`. See the overlap table in [Circles](../sonde/web/templates/groups.html).
+Map the user-facing keys to fixed sort expressions on the server. Set `page_key=none` for a query-backed table without pagination. When a page contains two sortable tables, give the second one its own query keys using `order_key` and `direction_key`. See the overlap table in [Circles](../sonde/web/templates/groups.html).
+
+## Sort a complete report in place
+
+```jinja
+{% from "_sort.html" import local_th, sort_value with context %}
+<div class="overflow-x-auto">
+  <table data-sort-table class="w-full text-sm">
+    <caption class="sr-only">Recent sync runs</caption>
+    <thead>
+      <tr>
+        {{ local_th('Started', 'date', initial='descending') }}
+        {{ local_th('API calls', 'number', 'right') }}
+      </tr>
+    </thead>
+    <tbody>
+      {% for run in runs %}
+      <tr>
+        <td {{ sort_value(run.started_at) }}>{{ run.started_at[:16] }}</td>
+        <td {{ sort_value(run.api_calls) }} class="text-right tabular-nums">{{ '{:,}'.format(run.api_calls) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+```
+
+Use one header row and one body, with one cell per column in each sortable row. Text can use the cell's own label. Supply `sort_value` for numbers, full date values, missing values, and cells that include controls or badges. Mark `initial` only when the server already emits that order. For a summary above the detail rows, put `data-sort-fixed` on that first row, as in [Audience composition](../sonde/web/templates/audience_composition.html).

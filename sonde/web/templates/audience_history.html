@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_sort.html" import qs, who with context %}
+{% from "_sort.html" import qs, th, who with context %}
 
 {% block title %}Audience history prototype — sonde{% endblock %}
 {% block content %}
@@ -11,12 +11,14 @@
 {% if not bounds %}
 <p class="mt-4 text-sm text-slate-600">There are no follower observations to compare yet.</p>
 {% else %}
-{% set base = {'a': a, 'b': b, 'cohort': cohort} %}
+{% set base = {'a': a, 'b': b, 'cohort': cohort, 'order': order, 'direction': direction} %}
 <p class="mt-4 max-w-2xl text-sm text-slate-600">
   Compare the audience Sonde observed by the end of two UTC days. Available dates run from {{ bounds[0] }} to {{ bounds[1] }}. The latest day may be partial.
 </p>
 <form method="get" action="/prototypes/history" class="mt-5 flex flex-wrap items-end gap-3">
   <input type="hidden" name="cohort" value="{{ cohort }}">
+  <input type="hidden" name="order" value="{{ order }}">
+  <input type="hidden" name="direction" value="{{ direction }}">
   <label class="block font-mono text-xs text-slate-600">Date A
     <input type="date" name="a" value="{{ a }}" min="{{ bounds[0] }}" max="{{ bounds[1] }}" required
            class="mt-1 block border border-slate-300 bg-white px-2 py-2 text-sm text-slate-900">
@@ -52,11 +54,12 @@
 {% if rows %}
 <div class="mt-4 overflow-x-auto">
   <table class="w-full text-sm">
+    <caption class="sr-only">People in the selected audience cohort</caption>
     <thead>
       <tr class="border-b border-slate-300 text-left font-mono text-[10px] uppercase tracking-widest text-slate-500">
-        <th scope="col" class="py-2 pr-4">Person</th>
-        <th scope="col" class="py-2 pr-4">Latest observation by Date B</th>
-        <th scope="col" class="py-2 pr-4">Circles today</th>
+        {{ th(base, 'person', 'Person', first_direction='asc') }}
+        {{ th(base, 'observed', 'Latest observation by Date B') }}
+        {{ th(base, 'circles', 'Circles today', first_direction='asc') }}
       </tr>
     </thead>
     <tbody>

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_sort.html" import qs with context %}
+{% from "_sort.html" import local_th, sort_value, qs with context %}
 {% from "_post_responses.html" import count, counts, load_text, pagination, preview_status, select, submit with context %}
 {% set selection = {'days': days, 'order': order} %}
 {% set historical = order == 'historical' %}
@@ -70,16 +70,21 @@
   <details class="mt-3 border-t border-slate-200 pt-2">
     <summary class="w-fit cursor-pointer py-1 text-sm font-semibold text-red-800 hover:underline">View trend data</summary>
     <div class="mt-2 overflow-x-auto">
-      <table class="w-full text-left text-sm">
-        <thead class="border-b border-slate-300 text-xs text-slate-600">
-          <tr><th scope="col" class="py-2 pr-2">Period (UTC)</th><th scope="col" class="pr-2 text-right">Captured</th><th scope="col" class="pl-2">Scan coverage</th></tr>
+      <table data-sort-table class="w-full text-left text-sm">
+        <caption class="sr-only">Captured responses over time</caption>
+        <thead>
+          <tr class="border-b border-slate-300">
+            {{ local_th('Period (UTC)', 'date', 'left', 'ascending') }}
+            {{ local_th('Captured', 'number', 'right') }}
+            {{ local_th('Scan coverage') }}
+          </tr>
         </thead>
         <tbody class="divide-y divide-slate-100">
           {% for bucket in trend %}
           <tr>
-            <th scope="row" class="py-2 pr-2 font-medium">{{ bucket.start }}{% if bucket.start != bucket.end %} – {{ bucket.end }}{% endif %}</th>
-            <td class="pr-2 text-right font-mono tabular-nums">{{ count(bucket.total) if bucket.total or bucket.covered else '—' }}</td>
-            <td class="pl-2">{{ 'Recorded' if bucket.covered else 'Incomplete or unknown' }}</td>
+            <th scope="row" {{ sort_value(bucket.start) }} class="py-2 pr-2 font-medium">{{ bucket.start }}{% if bucket.start != bucket.end %} – {{ bucket.end }}{% endif %}</th>
+            <td {{ sort_value(bucket.total if bucket.total or bucket.covered else none) }} class="pr-2 text-right font-mono tabular-nums">{{ count(bucket.total) if bucket.total or bucket.covered else '—' }}</td>
+            <td {{ sort_value('Recorded' if bucket.covered else 'Incomplete or unknown') }} class="pl-2">{{ 'Recorded' if bucket.covered else 'Incomplete or unknown' }}</td>
           </tr>
           {% endfor %}
         </tbody>

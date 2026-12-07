@@ -149,13 +149,16 @@ async def test_daily_coverage_shows_short_day_and_gaps_separately_for_each_strea
     response = await client.get(f"/bots/{ALPHA}", params={"day": "2024-03-10"})
 
     assert response.status_code == 200
-    interaction_row = response.text.split(">Interaction coverage</th>")[1].split("</tr>")[0]
-    post_row = response.text.split(">Post coverage</th>")[1].split("</tr>")[0]
-    assert 'title="2024-03-08 · Unknown"' in interaction_row
-    assert 'title="2024-03-09 · Partial"' in interaction_row
-    assert 'title="2024-03-10 · Covered"' in interaction_row
-    assert 'title="2024-03-10 · Partial"' in post_row
-    assert 'title="2024-03-09 · Unknown"' in post_row
+    table = response.text.split("<table data-sort-table", 1)[1].split("</table>", 1)[0]
+    days = {
+        re.search(r'<time datetime="([^"]+)', row).group(1): row
+        for row in table.split("</tr>") if "<time datetime=" in row
+    }
+    assert list(days) == sorted(days, reverse=True)
+    assert 'data-sort-type="date" aria-sort="descending"' in table
+    assert re.findall(r'title="2024-03-10 · (\w+)"', days["2024-03-10"]) == ["Covered", "Partial"]
+    assert re.findall(r'title="2024-03-09 · (\w+)"', days["2024-03-09"]) == ["Partial", "Unknown"]
+    assert re.findall(r'title="2024-03-08 · (\w+)"', days["2024-03-08"]) == ["Unknown", "Unknown"]
     assert "2024-03-09 00:00 PST" in response.text
 
 
@@ -202,6 +205,13 @@ async def test_first_24h_median_includes_zero_and_excludes_gap_and_late_response
     assert f"https://bsky.app/profile/{ACTOR}/post/at-24h" in captured_events(post)
     assert "standalone" not in captured_events(post)
     assert "during-gap" not in captured_events(post)
+
+    post_on_day = await client.get(f"/bots/{ALPHA}", params={"day": "2024-11-01", "post": two["uri"]})
+    drilldown = re.search(r'<a href="([^"]+)"\s+[^>]*aria-label="View captured mentions"', post_on_day.text)
+    assert drilldown
+    mentions = await client.get(unescape(drilldown[1]))
+    assert mentions.status_code == 200
+    assert "standalone" in captured_events(mentions)
 
 
 async def test_recent_post_without_completed_24h_cannot_enter_median(client):

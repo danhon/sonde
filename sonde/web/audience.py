@@ -34,8 +34,9 @@ def create_router(templates: Jinja2Templates) -> APIRouter:
             selected = next((item for item in all_segments if item["id"] == segment_id), None)
             if selected is None:
                 raise HTTPException(404, "This segment could not be found.")
-        if selected and not any(key in params for key in asdict(audience.Filters())):
-            filters = selected["filters"]
+        saved_filters = asdict(selected["filters"]) if selected else {}
+        if selected and not any(key in params for key in saved_filters.keys() - {"order", "direction"}):
+            filters = audience.Filters.parse({**saved_filters, **params})
         else:
             filters = audience.Filters.parse(params)
 
@@ -53,7 +54,7 @@ def create_router(templates: Jinja2Templates) -> APIRouter:
             "settings": settings, "segments": all_segments, "selected": selected,
             "changed": selected is not None and selected["filters"] != filters,
             "filters": form_filters, "rows": rows, "counts": counts, "total": counts["total"],
-            "circles": circles, "page": page, "pages": pages,
+            "circles": circles, "page": page, "pages": pages, "sort_base": paging,
             "circle_unavailable": bool(filters.circle and not any(
                 circle["slug"] == filters.circle for circle in circles)),
             "previous_url": "/audience?" + urlencode({**paging, "page": page - 1}),

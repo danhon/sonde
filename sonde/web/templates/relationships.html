@@ -58,15 +58,16 @@
 {% else %}
 <div class="mt-6 overflow-x-auto">
   <table class="w-full text-sm">
+    <caption class="sr-only">Relationships</caption>
     <thead>
       <tr class="border-b border-slate-300 text-left">
-        {{ th(base, 'handle', 'Handle') }}
-        <th class="py-2 pr-4 font-mono text-[10px] uppercase tracking-widest text-slate-500">Name</th>
+        {{ th(base, 'handle', 'Handle', first_direction='asc') }}
+        {{ th(base, 'name', 'Name', first_direction='asc') }}
         {{ th(base, 'relationship', 'Relationship', 'right') }}
         {{ th(base, 'influence', 'Influence', 'right') }}
         {{ th(base, 'followers', 'Followers', 'right') }}
         {{ th(base, 'attention', 'Attention', 'right') }}
-        <th class="py-2 pr-4 font-mono text-[10px] uppercase tracking-widest text-slate-500">Interaction</th>
+        {{ th(base, 'interactions', 'Interactions') }}
       </tr>
     </thead>
     <tbody>

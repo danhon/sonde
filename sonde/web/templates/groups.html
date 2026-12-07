@@ -2,7 +2,7 @@
 {% from "_charts.html" import frame, column_chart, scatter_chart, small_multiples, bar_list with context %}
 {% from "_sort.html" import pagination, qs, sort_links, th, who, bio with context %}
 {% from "_tags.html" import batch_bar, tag_options, row_tags with context %}
-{% set base = {'slug': slug, 'order': order, 'direction': direction, 'state': state,
+{% set base = {'slug': slug, 'order': order, 'direction': direction, 'state': state, 'page': page,
                'overlap_order': overlap_order, 'overlap_direction': overlap_direction} %}
 {% macro member_review(member) %}
 {% if member.confirmed is none %}
@@ -166,17 +166,20 @@
     <div class="sm:hidden">
       {{ sort_links(base, [('handle', 'Handle', 'asc'), ('name', 'Name', 'asc'), ('followers', 'Followers', 'desc'), ('influence', 'Score', 'desc'), ('circles', 'Circles', 'desc'), ('evidence', 'Why', 'asc'), ('state', 'Membership', 'desc')]) }}
     </div>
+    <div class="hidden sm:block lg:hidden">
+      {{ sort_links(base, [('circles', 'Circles', 'desc')]) }}
+    </div>
   </div>
   <div class="overflow-x-auto">
     <table class="w-full text-sm">
       <caption class="sr-only">Circle members</caption>
       <thead>
         <tr class="border-b border-slate-300 text-left">
-          <th class="w-8 py-2 pr-2">
+          <th scope="col" class="w-8 py-2 pr-2">
             <input type="checkbox" data-select-all form="batch"
                    aria-label="select all on this page">
           </th>
-          {{ th(base, 'handle', 'Handle') }}
+          {{ th(base, 'handle', 'Handle', first_direction='asc') }}
           {{ th(base, 'name', 'Name', first_direction='asc', column_class='hidden sm:table-cell') }}
           {{ th(base, 'followers', 'Followers', 'right', column_class='hidden sm:table-cell') }}
           {{ th(base, 'influence', 'Score', 'right', column_class='hidden sm:table-cell') }}
@@ -245,12 +248,13 @@
   </p>
   <div class="mt-3 overflow-x-auto">
     <table class="w-full max-w-3xl text-sm">
+      <caption class="sr-only">Circle overlaps</caption>
       <thead>
         <tr class="border-b border-slate-300 text-left font-mono text-[10px] uppercase tracking-widest text-slate-500">
-          {{ th(base, 'containment', 'Contained', 'right', order_key='overlap_order', direction_key='overlap_direction') }}
-          {{ th(base, 'smaller', 'Smaller', first_direction='asc', order_key='overlap_order', direction_key='overlap_direction') }}
-          {{ th(base, 'larger', 'Larger', first_direction='asc', order_key='overlap_order', direction_key='overlap_direction') }}
-          {{ th(base, 'shared', 'Shared', 'right', order_key='overlap_order', direction_key='overlap_direction') }}
+          {{ th(base, 'containment', 'Contained', 'right', order_key='overlap_order', direction_key='overlap_direction', page_key=none) }}
+          {{ th(base, 'smaller', 'Smaller', first_direction='asc', order_key='overlap_order', direction_key='overlap_direction', page_key=none) }}
+          {{ th(base, 'larger', 'Larger', first_direction='asc', order_key='overlap_order', direction_key='overlap_direction', page_key=none) }}
+          {{ th(base, 'shared', 'Shared', 'right', order_key='overlap_order', direction_key='overlap_direction', page_key=none) }}
           <th scope="col"><span class="sr-only">Actions</span></th>
         </tr>
       </thead>

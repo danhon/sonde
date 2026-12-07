@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_sort.html" import local_th, sort_value with context %}
 {% set window_labels = {1: '24 hours', 7: '7 days'} %}
 {% set window = window_labels[days] %}
 {% set verbs = {'like': 'Like', 'repost': 'Repost', 'reply': 'Reply', 'quote': 'Quote'} %}
@@ -84,13 +85,14 @@
   An arrival can appear under several posts.
 </p>
 <div class="mt-2 overflow-x-auto">
-  <table class="w-full text-sm">
+  <table data-sort-table class="w-full text-sm">
+    <caption class="sr-only">Posts linked to captured responses before observed arrivals</caption>
     <thead>
-      <tr class="border-b border-slate-300 text-left font-mono text-[10px] uppercase tracking-widest text-slate-500">
-        <th scope="col" class="py-2 pr-4">Post</th>
-        <th scope="col" class="py-2 pr-4 text-right">Arrivals with a near response</th>
-        <th scope="col" class="py-2 pr-4 text-right">Arrivals with an earlier response</th>
-        <th scope="col" class="py-2 pr-4">Example interval</th>
+      <tr class="border-b border-slate-300">
+        {{ local_th('Post') }}
+        {{ local_th('Arrivals with a near response', 'number', 'right', initial='descending') }}
+        {{ local_th('Arrivals with an earlier response', 'number', 'right') }}
+        {{ local_th('Example interval', 'number', 'right') }}
       </tr>
     </thead>
     <tbody>
@@ -101,9 +103,9 @@
             {{ (row.preview or row.rkey) | truncate(90, true, '…') }}
           </a>
         </td>
-        <td class="py-2 pr-4 text-right font-mono tabular-nums">{{ "{:,}".format(row.near) }}</td>
-        <td class="py-2 pr-4 text-right font-mono tabular-nums">{{ "{:,}".format(row.prior) }}</td>
-        <td class="py-2 pr-4 text-xs text-slate-600">{{ interval(row.example.minutes) }}</td>
+        <td {{ sort_value(row.near) }} class="py-2 pr-4 text-right font-mono tabular-nums">{{ "{:,}".format(row.near) }}</td>
+        <td {{ sort_value(row.prior) }} class="py-2 pr-4 text-right font-mono tabular-nums">{{ "{:,}".format(row.prior) }}</td>
+        <td {{ sort_value(row.example.minutes) }} class="py-2 pr-4 text-right text-xs text-slate-600">{{ interval(row.example.minutes) }}</td>
       </tr>
       {% endfor %}
     </tbody>

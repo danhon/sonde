@@ -1,36 +1,15 @@
 {% extends "base.html" %}
 {% from "_charts.html" import frame, column_chart, scatter_chart, small_multiples, bar_list with context %}
-{% from "_sort.html" import who with context %}
-{% set base = {'kind': kind, 'direction': direction, 'days': days} %}
-{% macro link(overrides) -%}
-  {%- set p = {'kind': kind, 'direction': direction, 'days': days,
-               'order': order, 'sort': sort} -%}
-  {%- set _ = p.update(overrides) -%}
-  {%- set parts = [] -%}
-  {%- for k, v in p.items() %}{% if v %}{% set _ = parts.append(k ~ '=' ~ v) %}{% endif %}{% endfor -%}
-  /interactions?{{ parts | join('&') }}
-{%- endmacro %}
+{% from "_sort.html" import local_th, qs, sort_value, th, who with context %}
+{% set base = {'kind': kind, 'direction': direction, 'days': days, 'order': order, 'sort': sort} %}
 {% set VERB = {'reply': 'replied to you', 'quote': 'quoted you',
                'repost': 'reposted you', 'like': 'liked your posts',
                'mention': 'mentioned you'} %}
 {% set VERB_OUT = {'reply': 'you replied to', 'quote': 'you quoted',
                    'repost': 'you reposted', 'like': 'you liked',
                    'mention': 'you mentioned'} %}
-{#- A sortable header. Clicking the active column flips direction, as
-    everywhere else in sonde; every other filter is carried along, which is the
-    bug the /followers table had. -#}
-{% macro sth(key, label, align='left') -%}
-  {%- set active = (order == key) -%}
-  {%- set flip = 'asc' if (active and sort == 'desc') else 'desc' -%}
-  <th class="py-2 pr-4 {{ 'text-right' if align == 'right' else 'text-left' }} font-mono text-[10px] uppercase tracking-widest
-             {% if active %}text-red-800{% else %}text-slate-500{% endif %}">
-    <a href="{{ link({'order': key, 'sort': flip}) }}"
-       class="inline-flex min-h-[36px] items-center gap-1 py-2 hover:text-red-800">
-      {{ label }}
-      <span aria-hidden="true" class="{% if not active %}opacity-0{% endif %}">
-        {{ '↑' if sort == 'asc' else '↓' }}</span>
-    </a>
-  </th>
+{% macro sth(key, label, align='left', first_direction='desc') -%}
+  {{ th(base, key, label, align, first_direction=first_direction, direction_key='sort', page_key=none) }}
 {%- endmacro %}
 {% block title %}Interactions — sonde{% endblock %}
 {% block content %}
@@ -56,7 +35,7 @@
 <div class="mt-6 flex flex-wrap gap-x-5 gap-y-2 border-b border-slate-200 pb-2 font-mono text-xs uppercase tracking-widest">
   {% for k in kinds %}
   {% set n = (totals.get(k, {}).get(direction, {}).get('n')) or 0 %}
-  <a href="{{ link({'kind': k}) }}"
+  <a href="{{ qs(base, {'kind': k}) }}"
      class="flex items-baseline gap-1.5 py-1 {% if k == kind %}text-red-800 underline{% else %}text-slate-500 hover:text-red-800{% endif %}">
     {{ k }}s<span class="tabular-nums {% if not n %}text-slate-300{% endif %}">{{ "{:,}".format(n) }}</span>
   </a>
@@ -66,12 +45,12 @@
 <div class="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 font-mono text-[10px] uppercase tracking-widest">
   <span class="text-slate-400">direction</span>
   {% for d, dlabel in [('inbound', 'to me'), ('outbound', 'from me')] %}
-  <a href="{{ link({'direction': d}) }}"
+  <a href="{{ qs(base, {'direction': d}) }}"
      class="{% if d == direction %}text-red-800 underline{% else %}text-slate-500 hover:text-red-800{% endif %}">{{ dlabel }}</a>
   {% endfor %}
   <span class="ml-4 text-slate-400">window</span>
   {% for d, dlabel in [(None, 'all'), (30, '30d'), (90, '90d'), (365, '1y')] %}
-  <a href="{{ link({'days': d}) }}"
+  <a href="{{ qs(base, {'days': d}) }}"
      class="{% if d == days %}text-red-800 underline{% else %}text-slate-500 hover:text-red-800{% endif %}">{{ dlabel }}</a>
   {% endfor %}
 </div>
@@ -108,11 +87,11 @@
 {% else %}
 <div class="mt-6 overflow-x-auto">
   <table class="w-full text-sm">
+    <caption class="sr-only">Interaction leaderboard</caption>
     <thead>
       <tr class="border-b border-slate-300 text-left font-mono text-[10px] uppercase tracking-widest text-slate-500">
-        <th class="py-2 pr-4 text-right">#</th>
-        {{ sth('handle', 'Handle') }}
-        <th class="py-2 pr-4">Name</th>
+        {{ sth('handle', 'Handle', first_direction='asc') }}
+        {{ sth('name', 'Name', first_direction='asc') }}
         {{ sth('count', kind ~ 's', 'right') }}
         {{ sth('back', 'Back', 'right') }}
         {{ sth('days', 'Days', 'right') }}
@@ -124,7 +103,6 @@
     <tbody>
       {% for r in rows %}
       <tr class="border-b border-slate-100 hover:bg-slate-50">
-        <td class="py-2 pr-4 text-right font-mono text-xs text-slate-400 tabular-nums">{{ loop.index }}</td>
         <td class="py-2 pr-4">{{ who(r) }}</td>
         <td class="py-2 pr-4">{{ r.display_name or "" }}</td>
         <td class="py-2 pr-4 text-right font-mono font-semibold tabular-nums">{{ "{:,}".format(r.n) }}</td>
@@ -166,7 +144,17 @@
     different places and do <strong>not</strong> cover the same period:
   </p>
   <div class="overflow-x-auto">
-  <table class="mt-2 w-full max-w-md">
+  <table data-sort-table class="mt-2 w-full">
+    <caption class="sr-only">Interaction coverage by direction</caption>
+    <thead>
+      <tr class="border-b border-slate-300">
+        {{ local_th('Direction') }}
+        {{ local_th('Captured', 'number', 'right') }}
+        {{ local_th('First seen', 'date') }}
+        {{ local_th('Last seen', 'date') }}
+        {{ local_th('Source') }}
+      </tr>
+    </thead>
     <tbody>
       {% for d, dlabel, source in [
           ('inbound', 'To you', 'from notifications — Bluesky retains these for a limited, undocumented period, so this is the half that truncates'),
@@ -175,10 +163,11 @@
       {% if w %}
       <tr class="border-b border-slate-100 align-top">
         <td class="py-1 pr-3 font-mono text-[10px] uppercase tracking-widest">{{ dlabel }}</td>
-        <td class="py-1 pr-3 font-mono tabular-nums">{{ "{:,}".format(w.events) }}</td>
-        <td class="py-1 pr-3 font-mono">{{ (w.earliest or "")[:10] }} → {{ (w.latest or "")[:10] }}</td>
+        <td {{ sort_value(w.events) }} class="py-1 pr-3 text-right font-mono tabular-nums">{{ "{:,}".format(w.events) }}</td>
+        <td {{ sort_value(w.earliest) }} class="py-1 pr-3 font-mono">{{ (w.earliest or "")[:10] }}</td>
+        <td {{ sort_value(w.latest) }} class="py-1 pr-3 font-mono">{{ (w.latest or "")[:10] }}</td>
+        <td class="py-1 pr-3">{{ source }}</td>
       </tr>
-      <tr><td></td><td colspan="2" class="pb-2 text-[11px] text-slate-400">{{ source }}</td></tr>
       {% endif %}
       {% endfor %}
     </tbody>

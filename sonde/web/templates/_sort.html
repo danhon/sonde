@@ -1,6 +1,4 @@
-{#- Shared sorting macros. Extracted from followers.html so every table sorts
-    the same way and carries the same filters — the /circles table was built
-    without them and could not sort at all. -#}
+{#- Common headers for query-backed and fully loaded tables. -#}
 
 {%- macro qs(base, overrides={}) -%}
   {%- set params = {} -%}
@@ -8,29 +6,48 @@
   {%- set _ = params.update(overrides) -%}
   {%- set parts = [] -%}
   {%- for key, value in params.items() -%}
-    {%- if value not in (None, '', False) -%}
+    {%- if value is not none and value != '' and value is not sameas false -%}
       {%- set _ = parts.append(key ~ '=' ~ (value | string | urlencode)) -%}
     {%- endif -%}
   {%- endfor -%}
   ?{{ parts | join('&') }}
 {%- endmacro -%}
 
-{%- macro th(base, key, label, align='left', first_direction='desc', column_class='', order_key='order', direction_key='direction') -%}
+{%- macro header_class(align, active=false) -%}
+  py-1 pr-3 {{ 'text-right' if align == 'right' else 'text-left' }} font-mono text-[10px] uppercase tracking-widest {{ 'text-red-800' if active else 'text-slate-600' }}
+{%- endmacro -%}
+
+{%- macro sort_control_class() -%}
+  min-h-11 items-center gap-1 rounded cursor-pointer hover:text-red-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-800
+{%- endmacro -%}
+
+{%- macro th(base, key, label, align='left', first_direction='desc', column_class='', order_key='order', direction_key='direction', page_key='page') -%}
   {%- set active = (base.get(order_key) == key) -%}
   {%- set flip = ('asc' if base.get(direction_key, 'desc') == 'desc' else 'desc') if active else first_direction -%}
   <th scope="col" {% if active %}aria-sort="{{ 'ascending' if base.get(direction_key) == 'asc' else 'descending' }}"{% endif %}
-      class="{{ column_class }} py-2 pr-4 {{ 'text-right' if align == 'right' else 'text-left' }} font-mono text-[10px] uppercase tracking-widest
-             {% if active %}text-red-800{% else %}text-slate-500{% endif %}">
-    {#- py-2 gives the link a touch-sized target. At text-[10px] the bare text
-        box is about 12px tall, which is not tappable on a phone. -#}
-    <a href="{{ qs(base, {order_key: key, direction_key: flip, 'page': 1}) }}"
-       class="inline-flex min-h-11 items-center gap-1 py-2 hover:text-red-800">
+      class="{{ column_class }} {{ header_class(align, active) }}">
+    <a href="{{ qs(base, {order_key: key, direction_key: flip, page_key: 1} if page_key else {order_key: key, direction_key: flip}) }}"
+       class="inline-flex {{ sort_control_class() }}">
       {{ label }}
-      <span aria-hidden="true" class="{% if not active %}opacity-0{% endif %}">
-        {{ '↑' if base.get(direction_key) == 'asc' else '↓' }}
-      </span>
+      <span aria-hidden="true">{{ ('↑' if base.get(direction_key) == 'asc' else '↓') if active else '↕' }}</span>
     </a>
   </th>
+{%- endmacro -%}
+
+{%- macro local_th(label, kind='text', align='left', initial='', note='') -%}
+  <th scope="col" data-sort-type="{{ kind }}"{% if initial %} aria-sort="{{ initial }}"{% endif %}
+      class="{{ header_class(align, initial) }}">
+    <span data-sort-label>{{ label }}</span>
+    <button type="button" data-sort-trigger class="hidden {{ sort_control_class() }}">
+      {{ label }} <span aria-hidden="true" data-sort-icon>{{ {'ascending': '↑', 'descending': '↓'}.get(initial, '↕') }}</span>
+    </button>
+    {% if note %}<span class="block pb-1 font-normal normal-case tracking-normal">{{ note }}</span>{% endif %}
+    {% if caller is defined %}{{ caller() }}{% endif %}
+  </th>
+{%- endmacro -%}
+
+{%- macro sort_value(value) -%}
+  data-sort-value="{{ value if value is defined and value is not none else '' }}"
 {%- endmacro -%}
 
 {%- macro sort_links(base, options) -%}

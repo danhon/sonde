@@ -30,10 +30,13 @@ def create_router(templates: Jinja2Templates) -> APIRouter:
         request: Request, a: str | None = None, b: str | None = None,
         cohort: Literal["joined", "gone", "stayed"] | None = None,
         page: int = Query(1, ge=1, le=1_000_000),
+        order: str = "activity", direction: str = "desc",
     ) -> HTMLResponse:
         bounds = await audience_history.bounds()
         context = {"settings": settings, "bounds": bounds}
         if bounds:
+            order = order if order in audience_history.SORT_COLUMNS else "activity"
+            direction = "asc" if direction == "asc" else "desc"
             first, last = map(date.fromisoformat, bounds)
             first_choice = _day(a, max(first, last - timedelta(days=30)))
             second_choice = _day(b, last)
@@ -44,10 +47,12 @@ def create_router(templates: Jinja2Templates) -> APIRouter:
             dates = {"a": start.isoformat(), "b": end.isoformat()}
             comparison = await audience_history.compare(
                 **dates, cohort=state, limit=_PAGE_SIZE, offset=(page - 1) * _PAGE_SIZE,
+                order=order, direction=direction,
             )
             last_page = max(1, (comparison["counts"][state] + _PAGE_SIZE - 1) // _PAGE_SIZE)
             context.update(
                 **dates, **comparison, cohort=state, page=page, last_page=last_page,
+                order=order, direction=direction,
                 dates_adjusted=(a is not None and a != dates["a"]) or (b is not None and b != dates["b"]),
             )
         return templates.TemplateResponse(request=request, name="audience_history.html", context=context)

@@ -30,6 +30,48 @@ async def follower(db, handle, *, private=False, verified=False, description="")
     return did
 
 
+async def test_sort_headers_reorder_all_filtered_matches_before_paging(db, client):
+    for n in range(51):
+        await follower(db, f"person-{n:02d}", description="design & research")
+    await follower(db, "unrelated")
+    params = {"q": "design & research", "order": "handle", "direction": "desc"}
+
+    first = client.get("/audience", params=params)
+    second = client.get(first.context["next_url"])
+
+    assert [r["handle"] for r in first.context["rows"]] == [
+        f"person-{n:02d}.example" for n in range(50, 0, -1)
+    ]
+    assert [r["handle"] for r in second.context["rows"]] == ["person-00.example"]
+    assert 'aria-sort="descending"' in first.text
+    assert 'order=handle&amp;direction=asc&amp;page=1' in second.text
+
+
+def test_pattern_library_renders_a_sortable_example(client):
+    page = client.get("/patterns")
+
+    assert page.status_code == 200
+    assert "Pattern library" in page.text
+    assert "data-sort-table" in page.text
+    assert 'data-sort-type="number"' in page.text
+
+
+async def test_audience_history_sorts_circles_before_pagination(db, client):
+    people = [await follower(db, f"person-{n:02d}") for n in range(41)]
+    await db.create_group("Aviation")
+    await db.tag_actor("aviation", people[-1])
+    day = datetime.now(timezone.utc).date().isoformat()
+    params = {"a": day, "b": day, "cohort": "stayed", "order": "circles", "direction": "asc"}
+
+    first = client.get("/prototypes/history", params=params)
+    second = client.get("/prototypes/history", params={**params, "page": 2})
+
+    assert first.context["rows"][0]["did"] == people[-1]
+    assert first.context["rows"][0]["circles"] == "Aviation"
+    assert [row["did"] for row in second.context["rows"]] == [people[-2]]
+    assert 'order=circles&amp;direction=desc&amp;page=1' in second.text
+
+
 async def test_saved_segment_recalculates_membership_and_can_be_updated(db, client):
     active = await follower(db, "active")
     await follower(db, "other")

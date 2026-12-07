@@ -3,6 +3,12 @@
 from sonde.config import settings
 from sonde.db import store
 
+SORT_COLUMNS = {
+    "person": "COALESCE(NULLIF(handle, ''), did) COLLATE NOCASE",
+    "observed": "observed_at",
+    "circles": "circles COLLATE NOCASE",
+}
+
 
 async def bounds() -> tuple[str, str] | None:
     db = await store.connect()
@@ -18,10 +24,16 @@ async def bounds() -> tuple[str, str] | None:
     return None
 
 
-async def compare(a: str, b: str, cohort: str, *, limit: int, offset: int) -> dict:
+async def compare(a: str, b: str, cohort: str, *, limit: int, offset: int,
+                  order: str = "activity", direction: str = "desc") -> dict:
     """Replay membership; present-day profile and circle data are context only."""
     db = await store.connect()
-    async with db.execute("""
+    column = SORT_COLUMNS.get(order)
+    arrow = "ASC" if direction == "asc" else "DESC"
+    tie_break = "COALESCE(NULLIF(handle, ''), did) COLLATE NOCASE, did"
+    order_by = (f"{column} {arrow} NULLS LAST, {tie_break}" if column
+                else f"cycled_here DESC, activity_at DESC, {tie_break}")
+    async with db.execute(f"""
         WITH cutoffs(point, stop_at) AS (
             VALUES ('a', julianday(:a, '+1 day')), ('b', julianday(:b, '+1 day'))
         ), transitions AS (
@@ -63,29 +75,30 @@ async def compare(a: str, b: str, cohort: str, *, limit: int, offset: int) -> di
                    COUNT(*) FILTER (WHERE cohort = 'stayed') AS stayed,
                    COUNT(*) FILTER (WHERE cohort = 'stayed' AND departures > 0 AND returns > 0) AS cycled
               FROM cohorts
-        ), page AS (
-            SELECT c.*, a.handle, a.display_name, a.avatar_url, a.verified_status,
+        ), records AS (
+            SELECT c.did, c.event_b, c.backfilled, c.departures, c.returns,
+                   a.handle, a.display_name, a.avatar_url, a.verified_status,
                    (COALESCE(a.labels, '') LIKE '%no-unauthenticated%') AS is_private,
                    (c.departures > 0 AND c.returns > 0) AS cycled_here,
                    CASE WHEN c.cohort <> 'stayed' OR c.returns > 0
-                        THEN COALESCE(c.event_at, julianday(c.first_seen_at)) END AS activity_at
+                        THEN COALESCE(c.event_at, julianday(c.first_seen_at)) END AS activity_at,
+                   COALESCE(c.event_at, julianday(c.first_seen_at)) AS observed_at,
+                   (SELECT GROUP_CONCAT(name, ', ') FROM (
+                        SELECT g.name FROM group_members gm JOIN groups g ON g.id = gm.group_id
+                         WHERE gm.did = c.did AND gm.confirmed IS 1 AND g.archived_at IS NULL
+                         ORDER BY g.name COLLATE NOCASE, g.id
+                    )) AS circles
               FROM cohorts c JOIN actors a USING (did)
              WHERE c.cohort = :cohort
-             ORDER BY cycled_here DESC, activity_at DESC,
-                      COALESCE(a.handle, a.did) COLLATE NOCASE, c.did
+        ), page AS (
+            SELECT * FROM records ORDER BY {order_by}
              LIMIT :limit OFFSET :offset
         )
-        SELECT counts.*, p.did, p.handle, p.display_name, p.avatar_url, p.verified_status, p.is_private,
-               p.event_b, DATE(COALESCE(p.event_at, julianday(p.first_seen_at))) AS observed_date,
-               p.backfilled, p.departures, p.returns,
-               (SELECT GROUP_CONCAT(name, ', ') FROM (
-                    SELECT g.name FROM group_members gm JOIN groups g ON g.id = gm.group_id
-                     WHERE gm.did = p.did AND gm.confirmed IS 1 AND g.archived_at IS NULL
-                     ORDER BY g.name COLLATE NOCASE, g.id
-                )) AS circles
+        SELECT counts.*, p.did, p.handle, p.display_name, p.avatar_url, p.verified_status,
+               p.is_private, p.event_b, DATE(p.observed_at) AS observed_date,
+               p.backfilled, p.departures, p.returns, p.circles
           FROM counts LEFT JOIN page p ON TRUE
-         ORDER BY p.cycled_here DESC, p.activity_at DESC,
-                  COALESCE(p.handle, p.did) COLLATE NOCASE, p.did
+         ORDER BY {order_by}
     """, {
         "a": a, "b": b, "cohort": cohort, "limit": limit, "offset": offset,
         "respect_opt_out": int(settings.respect_no_unauthenticated), "actor": settings.actor,

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_sort.html" import qs, th, who with context %}
+{% from "_sort.html" import local_th, qs, sort_value, th, who with context %}
 {% set base = {'name': name, 'kind': kind, 'order': order, 'direction': direction} %}
 {% block title %}Institutions — sonde{% endblock %}
 {% block content %}
@@ -67,19 +67,30 @@
       {{ label }} ({{ rows|length }})
     </h3>
     <div class="overflow-x-auto">
-      <table class="mt-2 w-full text-sm {% if label == 'Formerly' %}opacity-60{% endif %}">
+      <table data-sort-table class="mt-2 w-full text-sm {% if label == 'Formerly' %}opacity-60{% endif %}">
+        <caption class="sr-only">{{ label }} affiliations</caption>
+        <thead>
+          <tr class="border-b border-slate-300">
+            {{ local_th('Handle') }}
+            {{ local_th('Name') }}
+            {{ local_th('Affiliation') }}
+            {{ local_th('Followers', 'number', 'right') }}
+            {{ local_th('Influence', 'number', 'right', initial='descending') }}
+            {{ local_th('Source') }}
+          </tr>
+        </thead>
         <tbody>
           {% for r in rows %}
           <tr class="border-b border-slate-100">
-            <td class="py-2 pr-4">
+            <td {{ sort_value(r.handle or r.did) }} class="py-2 pr-4">
               {{ who(r) }}
             </td>
             <td class="py-2 pr-4">{{ r.display_name or "" }}</td>
             <td class="py-2 pr-4 font-mono text-[10px] uppercase tracking-wider text-slate-500">{{ r.kind.replace('_',' ') }}{% if r.role %} · {{ r.role }}{% endif %}</td>
-            <td class="py-2 pr-4 text-right font-mono tabular-nums text-slate-500">
+            <td {{ sort_value(r.followers_count) }} class="py-2 pr-4 text-right font-mono tabular-nums text-slate-500">
               {% if r.followers_count is not none %}{{ "{:,}".format(r.followers_count) }}{% else %}—{% endif %}
             </td>
-            <td class="py-2 pr-4 text-right font-mono tabular-nums">{{ r.influence_score if r.influence_score is not none else "—" }}</td>
+            <td {{ sort_value(r.influence_score) }} class="py-2 pr-4 text-right font-mono tabular-nums">{{ r.influence_score if r.influence_score is not none else "—" }}</td>
             <td class="py-2 pr-4 font-mono text-[10px] text-slate-400">{{ r.method }}</td>
           </tr>
           {% endfor %}
@@ -98,13 +109,14 @@
 {% else %}
 <div class="mt-6 overflow-x-auto">
   <table class="w-full text-sm">
+    <caption class="sr-only">Institutions</caption>
     <thead>
       <tr class="border-b border-slate-300 text-left">
-        {{ th(base, 'name', 'Organisation') }}
-        {{ th(base, 'kind', 'Kind') }}
-        {{ th(base, 'members', 'People', 'right') }}
-        {{ th(base, 'notability', 'Wikipedia editions', 'right') }}
-        {{ th(base, 'weight', 'Weight', 'right') }}
+        {{ th(base, 'name', 'Organisation', first_direction='asc', page_key=none) }}
+        {{ th(base, 'kind', 'Kind', first_direction='asc', page_key=none) }}
+        {{ th(base, 'members', 'People', 'right', page_key=none) }}
+        {{ th(base, 'notability', 'Wikipedia editions', 'right', page_key=none) }}
+        {{ th(base, 'weight', 'Weight', 'right', page_key=none) }}
       </tr>
     </thead>
     <tbody>

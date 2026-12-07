@@ -9,7 +9,7 @@ else. Until sonde#6 every page loaded Tailwind's Play CDN, a script from a third
 party running in the operator's session, where it could drive the follow button
 (BUG-20). It also needed `'unsafe-eval'` and inline styles, so no useful policy
 could be written (BUG-21). Now the stylesheet is compiled into
-`static/app.css` (`make css`) and the one script is `static/sonde.js`.
+`static/app.css` (`make css`) and the scripts are served from `static/`.
 
 What each directive is for:
 

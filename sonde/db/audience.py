@@ -9,10 +9,11 @@ from sonde.db import store
 
 PAGE_SIZE = 50
 ORDERS = {
-    "influence": "influence_score DESC NULLS LAST",
-    "followers": "followers_count DESC NULLS LAST",
-    "handle": "handle COLLATE NOCASE ASC NULLS LAST",
-    "recent": "first_seen_at DESC",
+    "influence": "influence_score",
+    "followers": "followers_count",
+    "handle": "NULLIF(handle, '') COLLATE NOCASE",
+    "recent": "julianday(first_seen_at)",
+    "status": "is_current",
 }
 
 
@@ -27,6 +28,7 @@ class Filters:
     activity: str = ""
     days: str = "30"
     order: str = "influence"
+    direction: str = "desc"
 
     @classmethod
     def parse(cls, params: Mapping) -> "Filters":
@@ -41,13 +43,15 @@ class Filters:
         floor = text("min_followers", 20)
         if not floor.isascii() or not floor.isdigit() or int(floor) > 2**63 - 1:
             floor = ""
+        order = choice("order", ORDERS, "influence")
         return cls(
             q=text("q", 120), state=choice("state", ("current", "former", "all"), "current"),
             circle=text("circle", 48), verified=choice("verified", ("yes", "no")),
             mutual=choice("mutual", ("yes", "no")), min_followers=floor,
             activity=choice("activity", ("inbound", "outbound", "both", "quiet")),
             days=choice("days", ("7", "30", "90"), "30"),
-            order=choice("order", tuple(ORDERS), "influence"),
+            order=order,
+            direction=choice("direction", ("asc", "desc"), "asc" if order == "handle" else "desc"),
         )
 
 
@@ -99,7 +103,8 @@ async def matching(filters: Filters, page: int) -> tuple[list[dict], dict]:
             where.append(f"{verb} ({activity})")
             params.extend((direction, f"-{filters.days} days"))
 
-    order = f"{ORDERS[filters.order]}, did"
+    arrow = "ASC" if filters.direction == "asc" else "DESC"
+    order = f"{ORDERS[filters.order]} {arrow} NULLS LAST, did"
     # One statement keeps the visible page and its totals on the same snapshot.
     async with db.execute(
         f"""WITH matching AS (

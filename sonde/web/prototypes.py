@@ -51,7 +51,7 @@ def create_router(templates: Jinja2Templates) -> APIRouter:
             days.sort(key=lambda day: (bool(day["failed"] or day["interrupted"] or day["held"] or day["overridden"]),
                                        abs(day["gap_step"] or 0)), reverse=True)
         elif order == "departures":
-            days.sort(key=lambda day: day["lost"] or 0, reverse=True)
+            days.sort(key=lambda day: (day["lost"] is not None, day["lost"] or 0), reverse=True)
         return templates.TemplateResponse(request=request, name="measurement_audit.html", context={
             "settings": settings, "audit": audit, "days": days, "window": window,
             "order": order, "plot": gap_plot(audit["days"]),

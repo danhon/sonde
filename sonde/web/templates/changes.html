@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_sort.html" import who with context %}
+{% from "_sort.html" import local_th, sort_value, who with context %}
 {% block title %}Changes — sonde{% endblock %}
 {% block content %}
 
@@ -40,32 +40,33 @@
 </div>
 {% else %}
 <div class="mt-6 overflow-x-auto">
-  <table class="w-full text-sm">
+  <table data-sort-table class="w-full text-sm">
+    <caption class="sr-only">Latest 200 matching changes</caption>
     <thead>
-      <tr class="border-b border-slate-300 text-left font-mono text-[10px] uppercase tracking-widest text-slate-500">
-        <th class="py-2 pr-4">When</th>
-        <th class="py-2 pr-4">Event</th>
-        <th class="py-2 pr-4">Handle</th>
-        <th class="py-2 pr-4">Name</th>
-        <th class="py-2 pr-4 text-right">Followers</th>
-        <th class="py-2 pr-4">Detail</th>
+      <tr class="border-b border-slate-300">
+        {{ local_th('When', 'date', 'left', 'descending') }}
+        {{ local_th('Event') }}
+        {{ local_th('Handle') }}
+        {{ local_th('Name') }}
+        {{ local_th('Followers', 'number', 'right') }}
+        {{ local_th('Detail') }}
       </tr>
     </thead>
     <tbody>
       {% for e in events %}
       <tr class="border-b border-slate-100">
-        <td class="py-2 pr-4 font-mono text-xs text-slate-500">{{ e.detected_at[:16].replace('T',' ') }}</td>
-        <td class="py-2 pr-4">
+        <td {{ sort_value(e.detected_at) }} class="py-2 pr-4 font-mono text-xs text-slate-500">{{ e.detected_at[:16].replace('T',' ') }}</td>
+        <td {{ sort_value(e.event) }} class="py-2 pr-4">
           {% set colour = {'followed':'text-emerald-700','departed':'text-red-700',
                            'returned':'text-sky-700','handle_changed':'text-slate-600'} %}
           <span class="font-mono text-xs {{ colour.get(e.event,'text-slate-600') }}">{{ e.event }}</span>
           {% if e.reason and e.reason != 'unknown' %}<span class="text-xs text-slate-400">/{{ e.reason }}</span>{% endif %}
         </td>
-        <td class="py-2 pr-4">
+        <td {{ sort_value(e.handle or e.did) }} class="py-2 pr-4">
           {{ who(e) }}
         </td>
         <td class="py-2 pr-4">{{ e.display_name or "" }}</td>
-        <td class="py-2 pr-4 text-right font-mono tabular-nums text-slate-500">
+        <td {{ sort_value(e.followers_count) }} class="py-2 pr-4 text-right font-mono tabular-nums text-slate-500">
           {% if e.followers_count is not none %}{{ "{:,}".format(e.followers_count) }}{% else %}—{% endif %}
         </td>
         <td class="py-2 pr-4 text-xs text-slate-500">{{ e.detail or "" }}</td>

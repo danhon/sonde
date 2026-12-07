@@ -42,6 +42,25 @@ async def test_groups_by_issuer_and_ranks_institutions_first():
     assert issuers[-1] == "bsky.app", "Bluesky's own verifications sort last"
 
 
+async def test_issuer_reach_keeps_zero_distinct_from_unknown():
+    await add_follower(verified("did:plc:zero", issuer="zero.example"))
+    await add_follower(verified("did:plc:unknown", issuer="unknown.example"))
+    await add_follower(verified("did:plc:measured", issuer="measured.example"))
+    await add_follower(verified("did:plc:unmeasured", issuer="measured.example"))
+    await add_follower(verified("did:plc:small", issuer="even.example"))
+    await add_follower(verified("did:plc:large", issuer="even.example"))
+    db = await store.connect()
+    await db.executemany("UPDATE actors SET followers_count = ? WHERE did = ?", [
+        (0, "did:plc:zero"), (10, "did:plc:measured"), (0, "did:plc:small"), (101, "did:plc:large"),
+    ])
+
+    reach = await store.verification_reach()
+
+    assert {issuer["issuer"]: issuer["median_followers"] for issuer in reach["issuers"]} == {
+        "zero.example": 0, "unknown.example": None, "measured.example": 10, "even.example": 50.5,
+    }
+
+
 async def test_unverified_followers_are_excluded():
     await add_follower(actor("did:plc:plain"), 0)
     await add_follower(verified("did:plc:v"), 1)

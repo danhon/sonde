@@ -11,9 +11,11 @@ Sonde helps one operator inspect an audience and make decisions from evidence. P
 
 ## Tables
 
-Every data column has an ascending and descending sort. Selection and action columns carry controls, so give those headers accessible names and omit sort links. The header shows its active direction visually and with `aria-sort`.
+Every data column has an ascending and descending sort. Give selection and action columns accessible names. Use ↕ for an available sort, ↑ for ascending, and ↓ for descending. Place `aria-sort` on the active column header. Use the shared header control for a 44 px target and a visible keyboard focus indicator.
 
-Sort the entire filtered result before pagination. Keep the current filters when switching sort, return to page one, and use stable tie-breakers. Sort names and labels alphabetically, numbers by their raw value, and dates chronologically. Use the sort that answers the page's main question by default. Define where missing values go and keep that behavior consistent across directions.
+Sort the entire filtered result before pagination. Keep the current filters when switching sort, return to page one, and use stable tie-breakers. A table that already shows a complete report can sort in place. When a report intentionally covers a fixed window or displays a recent sample, identify that scope and sort the rows in it. Keep totals separate from detail rows.
+
+Sort names and labels alphabetically, numbers by their raw value, and dates chronologically. Start new text sorts A–Z and new numeric and date sorts with the highest or newest values first. Keep missing values at the bottom in both directions and treat zero as a recorded value. Set a default that answers the page's main question. For a composite cell, choose the value that best matches the header. For example, Relationships sorts the **Interactions** column by the combined inbound and outbound count.
 
 Use a native table with column headers and a caption or accessible name. Put wide tables inside a horizontal scroll container. When a narrow layout hides desktop columns, keep access to their meaningful sort options and critical data. Use a list with explicit sort controls if the task is primarily reviewing individual items.
 

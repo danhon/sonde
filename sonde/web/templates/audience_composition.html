@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_sort.html" import qs, who with context %}
+{% from "_sort.html" import local_th, qs, sort_value, who with context %}
 
 {%- macro count_url(lens, group=None, cohort='all', status='supported', page=None) -%}
   /audience-composition/{{ lens }}{% if group or cohort != 'all' or status != 'supported' or page %}{{ qs({'group': group, 'cohort': cohort if cohort != 'all' else none, 'status': status if status != 'supported' else none, 'page': page}) }}{% endif %}
@@ -106,17 +106,18 @@
     {% else %}Circle memberships confirmed by the operator.{% endif %}
   </p>
   <div class="overflow-x-auto">
-    <table class="mt-2 w-full text-sm tabular-nums">
+    <table data-sort-table class="mt-2 w-full text-sm tabular-nums">
+      <caption class="sr-only">{{ lens.label }} by audience cohort</caption>
       <thead>
         <tr class="border-b border-slate-200 text-left text-xs text-slate-600">
-          <th scope="col" class="py-2 pr-3">{{ lens.label }}</th>
+          {{ local_th(lens.label) }}
           {% for key, label in cohorts.items() %}
-          <th scope="col" class="py-2 pl-3 text-right">{{ label }}<span class="block font-normal">{{ '{:,}'.format(audience[key]) }} people</span></th>
+          {{ local_th(label, 'number', 'right', note='{:,}'.format(audience[key]) ~ ' people') }}
           {% endfor %}
         </tr>
       </thead>
       <tbody>
-        <tr class="border-b border-slate-300 bg-slate-50">
+        <tr data-sort-fixed class="border-b border-slate-300 bg-slate-50">
           <th scope="row" class="py-2 pr-3 text-left font-semibold">Classified followers</th>
           {% for key in cohorts %}
           <td class="py-2 pl-3 text-right">{{ count_cell(lens.coverage[key], audience[key], count_url(lens.key, cohort=key)) }}</td>
@@ -126,7 +127,7 @@
         <tr class="border-b border-slate-100">
           <th scope="row" class="break-words py-2 pr-3 text-left font-normal">{{ item.group.label }}</th>
           {% for key in cohorts %}
-          <td class="py-2 pl-3 text-right">{{ count_cell(item.counts[key], audience[key], count_url(lens.key, item.group.key, key)) }}</td>
+          <td {{ sort_value(item.counts[key]) }} class="py-2 pl-3 text-right">{{ count_cell(item.counts[key], audience[key], count_url(lens.key, item.group.key, key)) }}</td>
           {% endfor %}
         </tr>
         {% endfor %}

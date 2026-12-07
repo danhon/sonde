@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_charts.html" import frame, column_chart, scatter_chart, small_multiples, bar_list with context %}
-{% from "_sort.html" import who with context %}
+{% from "_sort.html" import local_th, sort_value, who with context %}
 {% from "_notices.html" import notices with context %}
 {% block content %}
 {{ notices(notices_list, "/", tone="red") }}
@@ -186,27 +186,31 @@
   </h2>
   {% if stats.recent_syncs %}
   <div class="overflow-x-auto">
-    <table class="mt-4 w-full text-sm">
+    <table data-sort-table class="mt-4 w-full text-sm">
+      <caption class="sr-only">Recent sync runs</caption>
       <thead>
-        <tr class="border-b border-slate-300 text-left font-mono text-[10px] uppercase tracking-widest text-slate-500">
-          <th class="py-2 pr-4">Kind</th><th class="py-2 pr-4">Started</th>
-          <th class="py-2 pr-4">Status</th><th class="py-2 pr-4 text-right">Seen</th>
-          <th class="py-2 pr-4 text-right">New</th><th class="py-2 pr-4 text-right">Lost</th>
-          <th class="py-2 pr-4 text-right">Calls</th>
+        <tr class="border-b border-slate-300">
+          {{ local_th('Kind') }}
+          {{ local_th('Started', 'date', 'left', 'descending') }}
+          {{ local_th('Status') }}
+          {{ local_th('Seen', 'number', 'right') }}
+          {{ local_th('New', 'number', 'right') }}
+          {{ local_th('Lost', 'number', 'right') }}
+          {{ local_th('Calls', 'number', 'right') }}
         </tr>
       </thead>
       <tbody>
         {% for r in stats.recent_syncs %}
         <tr class="border-b border-slate-200">
           <td class="py-2 pr-4 font-mono">{{ r.kind }}</td>
-          <td class="py-2 pr-4 text-slate-600">{{ r.started_at }}</td>
+          <td {{ sort_value(r.started_at) }} class="py-2 pr-4 text-slate-600">{{ r.started_at }}</td>
           <td class="py-2 pr-4">
             <span class="font-mono text-xs {% if r.status == 'ok' %}text-emerald-700{% elif r.status in ('running', 'interrupted') %}text-slate-500{% else %}text-red-700{% endif %}">{{ r.status }}</span>
           </td>
-          <td class="py-2 pr-4 text-right font-mono tabular-nums">{{ r.actors_seen }}</td>
-          <td class="py-2 pr-4 text-right font-mono tabular-nums">{{ r.new_followers }}</td>
-          <td class="py-2 pr-4 text-right font-mono tabular-nums">{{ r.lost_followers }}</td>
-          <td class="py-2 pr-4 text-right font-mono tabular-nums text-slate-500">{{ r.api_calls }}</td>
+          <td {{ sort_value(r.actors_seen) }} class="py-2 pr-4 text-right font-mono tabular-nums">{{ r.actors_seen }}</td>
+          <td {{ sort_value(r.new_followers) }} class="py-2 pr-4 text-right font-mono tabular-nums">{{ r.new_followers }}</td>
+          <td {{ sort_value(r.lost_followers) }} class="py-2 pr-4 text-right font-mono tabular-nums">{{ r.lost_followers }}</td>
+          <td {{ sort_value(r.api_calls) }} class="py-2 pr-4 text-right font-mono tabular-nums text-slate-500">{{ r.api_calls }}</td>
         </tr>
         {% endfor %}
       </tbody>

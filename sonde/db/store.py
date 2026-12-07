@@ -14,6 +14,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from statistics import median
 from typing import Any, Sequence
 
 import aiosqlite
@@ -896,15 +897,15 @@ SORTABLE = {
     "influence": "a.influence_score",
     "followers": "a.followers_count",
     "follows": "a.follows_count",
-    "handle": "a.handle",
-    "name": "a.display_name",
+    "handle": "NULLIF(a.handle, '') COLLATE NOCASE",
+    "name": "NULLIF(a.display_name, '') COLLATE NOCASE",
     "recent": "fs.list_rank",
     # "Since" means since they followed me, not since sonde noticed them. The
     # exact follow time is decoded from the TID in `viewer.followedBy` and is
     # only available on authenticated sweeps, so `first_seen_at` remains the
     # fallback — but it is a fallback, and the UI says so rather than passing
     # off "when this tool started watching" as "when they followed".
-    "since": "COALESCE(fs.followed_at, fs.first_seen_at)",
+    "since": "julianday(COALESCE(fs.followed_at, fs.first_seen_at))",
     # The only total order in here, and the only one safe to page through while
     # the sweeps are writing. Every other column can change under a paginating
     # client — a rescore moves someone between page 3 and page 1 and they are
@@ -934,7 +935,7 @@ async def ranked_followers(
         direction = "asc" if direction == "desc" else "desc"
     arrow = "ASC" if direction == "asc" else "DESC"
     # NULLS LAST keeps un-hydrated rows out of the way whichever way we sort.
-    order_sql = f"{column} {arrow} NULLS LAST, a.handle ASC"
+    order_sql = f"{column} {arrow} NULLS LAST, a.handle COLLATE NOCASE, a.did"
 
     where = ["fs.is_current = 1", "fs.ignored_at IS NULL", "a.handle IS NOT ?"]
     params: list = [settings.actor]
@@ -1319,7 +1320,7 @@ async def verified_by_issuer() -> list[dict]:
                   a.verifications, a.trusted_verifier_status, a.followers_count
              FROM actors a JOIN follower_state fs USING (did)
             WHERE fs.is_current = 1 AND a.verified_status = 'valid'
-            ORDER BY COALESCE(a.followers_count, 0) DESC, a.handle"""
+            ORDER BY a.followers_count DESC NULLS LAST, a.handle, a.did"""
     ) as cur:
         rows = [dict(r) for r in await cur.fetchall()]
 
@@ -2082,7 +2083,12 @@ REL_SORTABLE = {
     "relationship": "a.relationship_score",
     "influence": "a.influence_score",
     "followers": "a.followers_count",
-    "handle": "a.handle",
+    "handle": "NULLIF(a.handle, '') COLLATE NOCASE",
+    "name": "NULLIF(a.display_name, '') COLLATE NOCASE",
+    "interactions": """CASE WHEN json_valid(a.relationship_components) THEN
+        COALESCE(json_extract(a.relationship_components, '$.inbound'), 0) +
+        COALESCE(json_extract(a.relationship_components, '$.outbound'), 0)
+        ELSE 0 END""",
     # Attention lives in the components JSON rather than its own column: it is
     # derived from two columns already stored, so a third would be a cache to
     # keep in sync for no gain.
@@ -2105,7 +2111,7 @@ async def ranked_relationships(limit: int = 100, offset: int = 0, *,
               LEFT JOIN my_follows mf ON mf.did = a.did
              WHERE fs.is_current = 1 AND fs.ignored_at IS NULL
                AND a.relationship_score > 0
-             ORDER BY {column} {arrow} NULLS LAST, a.handle LIMIT ? OFFSET ?""",
+             ORDER BY {column} {arrow} NULLS LAST, a.handle COLLATE NOCASE, a.did LIMIT ? OFFSET ?""",
         (limit, offset),
     ) as cur:
         rows = [dict(r) for r in await cur.fetchall()]
@@ -2272,7 +2278,7 @@ async def verification_reach() -> dict:
               AND a.verified_status = 'valid'"""
     ) as cur:
         rows = await cur.fetchall()
-    by_issuer: dict[str, list[int]] = {}
+    by_issuer: dict[str, list[int | None]] = {}
     for row in rows:
         try:
             records = json.loads(row["verifications"] or "[]")
@@ -2280,17 +2286,18 @@ async def verification_reach() -> dict:
             records = []
         for record in records:
             issuer = record.get("issuerHandle") or record.get("issuer") or "unknown"
-            by_issuer.setdefault(issuer, []).append(row["followers_count"] or 0)
+            by_issuer.setdefault(issuer, []).append(row["followers_count"])
+    issuers = []
+    for name, counts in by_issuer.items():
+        measured = [count for count in counts if count is not None]
+        issuers.append({"issuer": name, "n": len(counts),
+                        "median_followers": median(measured) if measured else None})
     unverified = await _scalar(
         """SELECT COUNT(*) FROM actors a JOIN follower_state fs USING (did)
             WHERE fs.is_current = 1 AND fs.ignored_at IS NULL
               AND COALESCE(a.verified_status, 'none') != 'valid'""")
     return {
-        "issuers": sorted(
-            ({"issuer": k, "n": len(v),
-              "median_followers": sorted(v)[len(v) // 2] if v else 0}
-             for k, v in by_issuer.items()),
-            key=lambda d: -d["n"]),
+        "issuers": sorted(issuers, key=lambda issuer: -issuer["n"]),
         "verified_total": len(rows), "unverified_total": unverified,
     }
 
@@ -2335,7 +2342,8 @@ IX_SORTABLE = {
     "days": "days_active",
     "last": "last_at",
     "first": "first_at",
-    "handle": "a.handle",
+    "handle": "NULLIF(a.handle, '') COLLATE NOCASE",
+    "name": "NULLIF(a.display_name, '') COLLATE NOCASE",
     "followers": "a.followers_count",
     "influence": "a.influence_score",
     "relationship": "a.relationship_score",
@@ -2384,7 +2392,7 @@ async def interaction_leaderboard(kind: str, *, direction: str = "inbound",
               LEFT JOIN my_follows mf ON mf.did = i.did
              WHERE {' AND '.join(where)}
              GROUP BY i.did
-             ORDER BY {column} {arrow} NULLS LAST, n DESC, a.handle ASC
+             ORDER BY {column} {arrow} NULLS LAST, n DESC, a.handle COLLATE NOCASE, i.did
              LIMIT ?""".replace("{column}", column).replace("{arrow}", arrow),
         (*params, limit),
     ) as cur:
@@ -3053,8 +3061,8 @@ async def _discovered_matches(kind: str, term: str) -> list[tuple[str, str]]:
 # ------------------------------------------------- M15a institutions
 
 ORG_SORTABLE = {
-    "members": "members", "name": "o.name", "weight": "o.weight",
-    "notability": "o.sitelinks", "kind": "o.kind",
+    "members": "members", "name": "o.name COLLATE NOCASE", "weight": "o.weight",
+    "notability": "o.sitelinks", "kind": "NULLIF(o.kind, '') COLLATE NOCASE",
 }
 
 
@@ -3088,7 +3096,7 @@ async def organisation_summary(*, order: str = "members", direction: str = "desc
                AND fs.is_current = 1 AND fs.ignored_at IS NULL
              GROUP BY o.id
             HAVING members + former >= ?
-             ORDER BY {column} {arrow} NULLS LAST, o.name ASC""",
+             ORDER BY {column} {arrow} NULLS LAST, o.name COLLATE NOCASE, o.id""",
         (*params, min_members),
     ) as cur:
         return [dict(r) for r in await cur.fetchall()]
@@ -3543,13 +3551,13 @@ async def group_summary() -> list[dict]:
 MEMBER_SORTABLE = {
     "influence": "a.influence_score",
     "followers": "a.followers_count",
-    "handle": "a.handle",
-    "name": "a.display_name",
+    "handle": "NULLIF(a.handle, '') COLLATE NOCASE",
+    "name": "NULLIF(a.display_name, '') COLLATE NOCASE",
     "confidence": "m.confidence",
     "tier": "m.tier",
     "circles": "circle_count",
     "state": "COALESCE(m.confirmed, 0)",
-    "evidence": "m.evidence COLLATE NOCASE",
+    "evidence": "NULLIF(m.evidence, '') COLLATE NOCASE",
 }
 
 MEMBER_FILTERS = {"all": "m.confirmed IS NOT 0", "unreviewed": "m.confirmed IS NULL", "confirmed": "m.confirmed = 1"}

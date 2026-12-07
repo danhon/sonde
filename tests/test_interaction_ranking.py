@@ -8,9 +8,12 @@ asserted here; the volumes have not been seen.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from html import unescape
+import re
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from fastapi.testclient import TestClient
 
 from sonde.db import store
 from sonde.relationships import summarise
@@ -170,7 +173,6 @@ def test_every_kind_the_ingest_stores_can_be_ranked(kind):
 
 def test_the_route_renders_empty_and_populated(tmp_path):
     """Both states, because the empty one is what a new install sees."""
-    from fastapi.testclient import TestClient
     from sonde.web.app import create_app
 
     store.set_db_path(str(tmp_path / "ix.db"))
@@ -200,9 +202,9 @@ async def test_every_column_sorts_both_ways(db):
     await follower("did:plc:a")
     await follower("did:plc:b")
     dbc = await store._db()
-    await dbc.execute("UPDATE actors SET followers_count=100, influence_score=10, "
+    await dbc.execute("UPDATE actors SET display_name='Zora', followers_count=100, influence_score=10, "
                       "relationship_score=5 WHERE did='did:plc:a'")
-    await dbc.execute("UPDATE actors SET followers_count=200, influence_score=20, "
+    await dbc.execute("UPDATE actors SET display_name='Amir', followers_count=200, influence_score=20, "
                       "relationship_score=15 WHERE did='did:plc:b'")
     await dbc.commit()
     await store.record_interactions(
@@ -242,10 +244,19 @@ async def test_an_injected_sort_column_falls_back(db):
     assert len(rows) == 1
 
 
-def test_sorting_carries_the_other_filters():
+async def test_sorting_carries_the_other_filters(db):
     """The /followers table lost its filters when paging. Not again."""
-    source = (Path(__file__).resolve().parents[1] / "sonde" / "web"
-              / "templates" / "interactions.html").read_text()
-    macro = source[source.index("{% macro link("):source.index("{%- endmacro %}")]
-    for key in ("kind", "direction", "days", "order", "sort"):
-        assert f"'{key}'" in macro, f"sort links drop {key}"
+    from sonde.web.app import create_app
+
+    await follower("did:plc:a")
+    await store.record_interactions([event("did:plc:a", "like", "outbound", 1)])
+    with TestClient(create_app()) as client:
+        response = client.get("/interactions?kind=like&direction=outbound&days=30")
+        assert response.status_code == 200
+        headers = response.text.split("<thead>", 1)[1].split("</thead>", 1)[0]
+        link = re.search(r'href="([^"]*order=name[^"]*)"', headers)
+        assert link
+        assert parse_qs(urlsplit(unescape(link[1])).query) == {
+            "kind": ["like"], "direction": ["outbound"], "days": ["30"],
+            "order": ["name"], "sort": ["asc"],
+        }

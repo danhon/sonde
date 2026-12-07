@@ -23,10 +23,6 @@ PAGES = sorted(p for p in TEMPLATES.glob("*.html") if not p.name.startswith("_")
 BASE = (TEMPLATES / "base.html").read_text()
 
 
-def source(name: str) -> str:
-    return (TEMPLATES / name).read_text()
-
-
 JINJA = re.compile(r"{%.*?%}|{#.*?#}|{{.*?}}", re.S)
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
         "meta", "source", "track", "wbr"}
@@ -97,6 +93,19 @@ def test_the_table_check_actually_detects_a_missing_wrapper():
     assert unwrapped_tables(
         '<div class="overflow-x-auto"><table></table></div><div><table></table></div>'
     ) == [1]
+
+
+def test_data_tables_use_the_shared_sort_headers():
+    for template in TEMPLATES.glob("*.html"):
+        for table in re.findall(r"<table\b.*?</table>", template.read_text(), re.S):
+            assert "<caption" in table, template.name
+            head = re.search(r"<thead\b.*?</thead>", table, re.S)
+            assert head, template.name
+            assert re.search(r"\b(?:th|sth|local_th)\(", head[0]), template.name
+            for header in re.findall(r"<th\b[^>]*>.*?</th>", head[0], re.S):
+                assert "data-select-all" in header or 'class="sr-only">Actions' in header, (
+                    template.name, header,
+                )
 
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
@@ -184,11 +193,13 @@ def test_the_viewport_meta_is_present():
 
 def test_sort_headers_are_tappable():
     """text-[10px] gives a ~12px target; phones need something nearer 44."""
-    sort = source("_sort.html")
-    header = sort[sort.index("macro th("):sort.index("endmacro", sort.index("macro th("))]
-    assert "min-h-" in header or re.search(r"\bpy-[2-9]\b", header), (
-        "sortable column headers have no touch-sized hit area"
-    )
+    from sonde.web.app import TEMPLATES as templates
+
+    macros = templates.env.get_template("_sort.html").module
+    link = re.search(r"<a\b[^>]*>", macros.th({}, "count", "Count"))
+    button = re.search(r"<button\b[^>]*>", macros.local_th("Count", "number"))
+    for control in (link, button):
+        assert control and "min-h-11" in control[0], "sort control needs a 44px target"
 
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
