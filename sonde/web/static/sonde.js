@@ -6,21 +6,49 @@
   const menus = document.querySelectorAll("[data-nav-disclosure]");
   if (!menus.length) return;
 
-  document.addEventListener("click", function (event) {
+  const more = document.getElementById("nav-more");
+  const link = more.querySelector("[data-more-link]");
+  const panel = document.getElementById("more-destinations");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = link.className;
+  button.dataset.menuTrigger = "";
+  button.setAttribute("aria-controls", panel.id);
+  button.append(...Array.from(link.childNodes).map(node => node.cloneNode(true)));
+
+  function showMore(open) {
+    panel.hidden = !open;
+    button.setAttribute("aria-expanded", String(open));
+    button.querySelector("[aria-hidden]").classList.toggle("rotate-180", open);
+  }
+  button.addEventListener("click", () => showMore(panel.hidden));
+  showMore(false);
+  // Enhance the working /more link only after the button is ready.
+  link.replaceWith(button);
+
+  function close(menu) {
+    if (menu === more) showMore(false);
+    else menu.open = false;
+  }
+  function dismissOutside(event) {
     menus.forEach((menu) => {
-      if (menu.open && !menu.contains(event.target)) menu.open = false;
+      if (!menu.contains(event.target)) close(menu);
     });
-  });
-  menus.forEach((menu) => {
-    menu.addEventListener("focusout", function (event) {
-      if (!menu.contains(event.relatedTarget)) menu.open = false;
-    });
-    menu.addEventListener("keydown", function (event) {
-      if (event.key !== "Escape" || !menu.open) return;
-      menu.open = false;
-      menu.querySelector("summary").focus();
+  }
+  // A tap on blank space can finish without a click. Focus may also clear
+  // inside a panel, so only dismiss once the new focus target is known.
+  document.addEventListener("pointerdown", dismissOutside);
+  document.addEventListener("focusin", dismissOutside);
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    for (const menu of menus) {
+      const open = menu === more ? !panel.hidden : menu.open;
+      if (!open || !menu.getClientRects().length) continue;
+      close(menu);
+      (menu === more ? button : menu.querySelector("summary")).focus();
       event.preventDefault();
-    });
+      break;
+    }
   });
 })();
 

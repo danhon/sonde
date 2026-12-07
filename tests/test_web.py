@@ -15,6 +15,15 @@ def client(tmp_path):
     store.set_db_path(None)
 
 
+def test_more_link_works_without_javascript(client):
+    assert 'href="/more" data-more-link' in client.get("/patterns").text
+    response = client.get("/more")
+    assert response.status_code == 200
+    destinations = response.text.split('<nav aria-label="More destinations"', 1)[1].split("</nav>", 1)[0]
+    for path in ("/reputation", "/circles/discover", "/post-responses"):
+        assert f'href="{path}"' in destinations
+
+
 def test_healthz_needs_no_database(client):
     """/healthz is the one unauthenticated surface and must never 500.
 

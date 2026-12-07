@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% from "_nav_sections.html" import sections %}
+{% block title %}More — sonde{% endblock %}
+{% block content %}
+<h1 class="text-xl font-semibold">More</h1>
+<nav aria-label="More destinations" class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+  {% for section, links in sections %}
+  <section>
+    <h2 class="font-semibold">{{ section }}</h2>
+    {% for href, label in links %}
+    <a href="{{ href }}" class="flex min-h-11 items-center text-red-800 underline">{{ label }}</a>
+    {% endfor %}
+  </section>
+  {% endfor %}
+</nav>
+{% endblock %}

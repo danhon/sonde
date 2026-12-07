@@ -1054,6 +1054,12 @@ def create_app() -> FastAPI:
                 break
         return RedirectResponse("/ignored", status_code=303)
 
+    @app.get("/more", response_class=HTMLResponse)
+    async def more_destinations(request: Request) -> HTMLResponse:
+        return TEMPLATES.TemplateResponse(
+            request=request, name="more.html", context={"settings": settings},
+        )
+
     @app.get("/patterns", response_class=HTMLResponse)
     async def interface_patterns(request: Request) -> HTMLResponse:
         return TEMPLATES.TemplateResponse(

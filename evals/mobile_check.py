@@ -148,7 +148,7 @@ VISIBLE_NAV_JS = """() => {
 TAP_JS = f"""() => {{
     const out = [];
     for (const el of document.querySelectorAll(
-            "nav a, nav summary, [data-circle-chip]")) {{
+            "nav a, nav summary, nav button[data-menu-trigger], [data-circle-chip]")) {{
         if (el.checkVisibility && !el.checkVisibility({{checkVisibilityCSS: true}}))
             continue;
         const r = el.getBoundingClientRect();
@@ -198,6 +198,51 @@ UNSTYLED_JS = """(hooks) => {
 # Classes that are markers, not styles: Tailwind's `group` has no rule of its
 # own, only the `group-hover:` variants that refer to it do.
 CLASS_HOOKS = ["group", "peer"]
+
+
+async def check_menu_navigation(page, base_url, touch):
+    """Drive a complete menu interaction using the device's input method."""
+    from playwright.async_api import expect
+
+    await page.goto(f"{base_url}/patterns")
+    summary = page.locator("nav [data-menu-trigger]:visible")
+    menu = summary.locator("..")
+    destination = menu.get_by_role("link", name="Discover circles")
+
+    async def activate(target):
+        if touch:
+            await target.tap(timeout=3000)
+        else:
+            await target.click(timeout=3000)
+
+    await activate(summary)
+    await activate(menu.get_by_role("heading", name="Discovery"))
+    await expect(page).to_have_url(f"{base_url}/patterns", timeout=2000)
+    await expect(destination).to_be_visible(timeout=2000)
+    await page.keyboard.press("Escape")
+    await expect(destination).to_be_hidden()
+    await expect(summary).to_be_focused()
+    await activate(summary)
+    await activate(destination)
+    await expect(page).to_have_url(f"{base_url}/circles/discover", timeout=5000)
+
+    await activate(summary)
+    if touch:
+        # The gutter below the panel is outside every navigation link.
+        viewport = page.viewport_size
+        await page.touchscreen.tap(2, viewport["height"] - 8)
+    else:
+        await menu.get_by_role("link").last.focus()
+        await page.keyboard.press("Tab")
+    await expect(page).to_have_url(f"{base_url}/circles/discover")
+    await expect(destination).to_be_hidden()
+
+    await summary.focus()
+    await page.keyboard.press("Enter")
+    await expect(destination).to_be_visible()
+    await page.keyboard.press("Escape")
+    await expect(destination).to_be_hidden()
+    await expect(summary).to_be_focused()
 
 
 async def main() -> int:
@@ -281,7 +326,7 @@ async def main() -> int:
                     opened_menu = False
                     if missing:
                         # Target the visible navigation disclosure, never the build panel.
-                        summary = page.locator("nav details[data-primary-menu] > summary:visible")
+                        summary = page.locator("nav [data-menu-trigger]:visible")
                         # `is_visible` before clicking, and a short timeout: the
                         # regression left both the row and the menu button
                         # unpainted, and a blind click just hangs for 30s
@@ -321,6 +366,11 @@ async def main() -> int:
                             failures.append(
                                 f"{where}: nav targets under {MIN_TAP_PX}px — "
                                 f"{', '.join(small)}")
+                if width in (390, 1280):
+                    try:
+                        await check_menu_navigation(page, BASE_URL, touch=width == 390)
+                    except Exception as exc:  # noqa: BLE001
+                        failures.append(f"{engine} {width}px menu interaction: {exc}")
                 await context.close()
 
             # One interaction check per engine, at a desktop width. Everything
